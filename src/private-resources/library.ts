@@ -2,6 +2,7 @@ import { parseResourcePreset, ResourceError, resourceAssistant, resourceError, r
 import { resourceAssistantDefinition, type ResourceAssistantDefinition, type ResourceAssistantStatus } from './assistant-provider.js'
 export type { ResourceAssistantDefinition, ResourceAssistantStatus, ResourceAssistantProvider } from './assistant-provider.js'
 import { NativeResourceRegistry, type NativeResourceOptions, type ResourceHost } from './native.js'
+import { PROGRAM_GROUP_STATUS } from '../human-tools/availability.js'
 import { ResourceStorage, type StoredResource } from './storage.js'
 
 export interface ResourceLibraryEntry extends ResourceRelease {
@@ -110,9 +111,10 @@ export class PrivateResourceLibrary {
       signal.throwIfAborted()
       const record = this.records.get(definition.id.slice('resource_'.length))!
       if (!record.enabled) { result.push({ ...definition, state: 'unknown', nativeState: 'disabled', reason: '此资源已停用。' }); continue }
-      const ready = options.waitForReady !== false && !this.groupSuspended && await this.native.groupReady(record.resource, signal)
+      const capability = options.waitForReady !== false && !this.groupSuspended ? await this.native.groupCapability(record.resource, signal) : 'unknown'
+      const ready = capability === 'direct'
       result.push({ ...definition, state: ready ? 'installed' : 'unknown', nativeState: ready ? 'installed' : 'unknown',
-        ...(ready ? {} : { reason: '群协作能力尚未就绪，请核对本节点的群助手状态。' }) })
+        ...(ready ? {} : { reason: capability === 'program' ? PROGRAM_GROUP_STATUS : '群协作能力尚未就绪，请核对本节点的群助手状态。' }) })
     }
     return result
   }

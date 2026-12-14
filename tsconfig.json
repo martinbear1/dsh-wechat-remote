@@ -1,5 +1,5 @@
 {
-  "files": ["src/private-resources/chat-memory.ts"],
+  "files": ["src/private-resources/chat-memory.ts", "src/assistant-presets/native-adapter.ts"],
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",

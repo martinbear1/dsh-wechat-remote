@@ -233,6 +233,23 @@ test('installed native factory, cold reader, actual continuation, isolation and 
     const anchor = path.join(work, 'dsh/node_modules/@deepseek-ai/dsh/package.json'), require = createRequire(anchor)
     const load = name => import(pathToFileURL(require.resolve('@deepseek-ai/' + name)).href)
     const { Context } = await load('cordis'), { SessionStore, Session } = await load('dsh-session')
+    // The split session-store host has a different Agent lifecycle. Exercise
+    // import, cold read and continuation through its registered native services.
+    if (!SessionStore) {
+      assert.equal(typeof (await load('dsh-session-store')).validateSessionLog, 'function')
+      const fixture = fileURLToPath(new URL('./test-history-continuation-native.mjs', import.meta.url))
+      const run = spawnSync(process.execPath, [fixture], {
+        encoding: 'utf8', windowsHide: true, timeout: 60000,
+      })
+      assert.equal(run.status, 0, run.stderr || run.error?.message)
+      const outcome = JSON.parse(run.stdout)
+      const imported = outcome.checks.find(check => check.scenario === 'actual-product-import-commit-cold-read-resume')
+      assert(outcome.passed && imported?.receiptVerified && imported.duplicateRejectedBeforeWrite)
+      assert.equal(outcome.realNetworkRequests, 0)
+      assert.equal(outcome.liveProfilesTouched, false)
+      console.log(JSON.stringify({ installedNativeImport: true, host: outcome.nativeVersion, checks: outcome.checks.length }))
+      return
+    }
     const { default: Agents } = await load('dsh-agent'), { AgentLoop } = await load('dsh-agent-loop')
     const { default: Projections } = await load('dsh-session-projection'), { SystemPrompt } = await load('dsh-system-prompt')
     const { ToolRuntime } = await load('dsh-tools'), persistenceModule = await load('dsh-session-persistence-jsonl')

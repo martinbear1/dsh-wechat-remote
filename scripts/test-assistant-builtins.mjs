@@ -4,7 +4,10 @@ import { FeatureAccess } from '../lib/feature-access.js'
 import { setImmediate } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import path from 'node:path'
 import { builtinAssistants } from '../lib/assistant-presets/builtins.js'
 import { BuiltinAssistantComponent } from '../lib/assistant-presets/builtin-component.js'
 import { AssistantRegistry } from '../lib/assistant-presets/registry.js'
@@ -41,6 +44,70 @@ function hostFixture(options = {}) {
     async close() { await Promise.all(cleanups.map(callback => callback())) },
   }
 }
+test('new preset entry points use the current host parser with a 1.7.20 ESM adapter already loaded', async t => {
+  const repo = fileURLToPath(new URL('..', import.meta.url))
+  const dir = await mkdtemp(path.join(repo, 'node_modules/.assistant-update-'))
+  t.after(() => rm(dir, { recursive:true, force:true }))
+  const entry = rel => pathToFileURL(path.join(dir, 'lib', rel)).href
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name:'dsh-wechat-remote', type:'module',
+    exports:{ './collaboration':'./lib/collaboration.js' } }))
+  // In a release rehearsal the actual previous core tarball also pins its
+  // transitive imports. The ordinary suite needs only its public ESM boundary.
+  if (process.env.HARNESS_PREVIOUS_ASSISTANT_CORE) {
+    execFileSync('tar', ['-xf', path.resolve(process.env.HARNESS_PREVIOUS_ASSISTANT_CORE), '-C', dir, '--strip-components=1', 'package/lib'])
+  } else {
+    await mkdir(path.join(dir, 'lib/assistant-presets'), { recursive:true })
+    await writeFile(path.join(dir, 'lib/assistant-presets/native-adapter.js'), [
+      'export const nativeAssistantCapabilitiesReady = async () => false',
+      'export const nativeAssistantCodec = async () => { throw Error("previous host parser") }',
+    ].join('\n'))
+  }
+  const old = await import(entry('assistant-presets/native-adapter.js'))
+  assert.equal(typeof old.nativeAssistantCapabilitiesReady, 'function')
+  assert.equal(old.nativeAssistantCapabilityState, undefined)
+  await cp(path.join(repo, 'lib'), path.join(dir, 'lib'), { recursive:true })
+  assert.equal(await import(entry('assistant-presets/native-adapter.js')), old, 'the old URL stays loaded')
+  const include = path.join(dir, 'node_modules/@deepseek-ai/cordis-plugin-include')
+  await mkdir(include, { recursive: true })
+  await writeFile(path.join(include, 'package.json'), JSON.stringify({ type:'module', exports:'./index.js' }))
+  await writeFile(path.join(include, 'index.js'), 'export let reads = 0; export function parseEntryYaml(text) { reads++; return JSON.parse(text) }')
+  const reader = await import(pathToFileURL(path.join(include, 'index.js')).href)
+  const h = hostFixture()
+  t.after(() => h.close())
+  h.services.set('profileContext', { installAnchor:path.join(dir,'package.json') })
+  h.registry.resolve = async id => ({ id })
+  const { BuiltinAssistantComponent: Updated } = await import(entry('assistant-presets/builtin-component.js'))
+  const builtin = new Updated(h.host, builtinAssistants()[0].templateId)
+  const status = await builtin.status({ waitForReady:true })
+  assert.equal(status.state,'installed',status.message)
+  const builtinReads = reader.reads
+  assert(builtinReads > 0)
+  const { NativeResourceRegistry } = await import(entry('private-resources/native.js'))
+  const resources = new NativeResourceRegistry(h.host, { promptModule:'cordis:fixturePrompt' })
+  t.after(() => resources.close())
+  await resources.register({ schemaVersion:1,kind:'preset',resourceId:'example',version:'1.0.0',name:'Example',
+    description:'Fixture',basePreset:'standard',systemPrompt:'Fixture content' })
+  assert(reader.reads > builtinReads, 'private resource registration must use parseEntryYaml too')
+})
+test('the published compatibility entry is emitted by a clean build with both generations of exports', async t => {
+  const repo = fileURLToPath(new URL('..', import.meta.url))
+  const dir = await mkdtemp(path.join(repo,'node_modules/.assistant-clean-'))
+  t.after(() => rm(dir,{recursive:true,force:true}))
+  await writeFile(path.join(dir,'package.json'), JSON.stringify({type:'module'}))
+  execFileSync(process.execPath, [path.join(repo,'node_modules/typescript/bin/tsc'), '-p', path.join(repo,'tsconfig.json'),
+    '--outDir', dir, '--declaration','false','--sourceMap','false'], { cwd:repo, windowsHide:true, timeout:120000 })
+  const load = name => import(pathToFileURL(path.join(dir,'assistant-presets',name+'.js')).href)
+  const [facade,preset,installation] = await Promise.all([load('native-adapter'),load('native-preset'),load('native-installation')])
+  for (const name of ['COLLABORATION_COMPONENT_ID','nativeCollaborationModule','nativeAssistantCapabilityState',
+    'nativeAssistantCodec','nativeAssistantCompositionDigest','parseNativeAssistantBase','transformNativeAssistantBase','validateNativeAssistantPreview'])
+    assert.equal(facade[name],preset[name],name)
+  assert.equal(facade.createNativeAssistantAdapter,installation.createNativeAssistantAdapter)
+  assert.equal(await facade.nativeAssistantCapabilitiesReady({get:() => undefined},'standard',signal),false)
+  const emitted = await readFile(path.join(dir,'assistant-presets/native-adapter.js'),'utf8')
+  assert.equal(await readFile(path.join(repo,'lib/assistant-presets/native-adapter.js'),'utf8'),emitted,
+    'the package must use the clean emitted facade, not a previous full adapter')
+  assert(!emitted.includes('class Adapter') && !emitted.includes('createRequire('))
+})
 test('built-in components register stable native presets after loader settles; preserve host policies and dispose exactly', async t => {
   let release; const h = hostFixture({ wait: new Promise(resolve => release = resolve) }); t.after(() => h.close())
   const components = builtinAssistants().map(item => new BuiltinAssistantComponent(h.host, item.templateId))

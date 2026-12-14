@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { ClawbotError, type ClawbotAttachment, type ClawbotAttention, type ClawbotHost, type ClawbotInput, type ClawbotResult, type ClawbotSession } from './contracts.js'
 import { assertColdSessionPresetAvailable } from '../dsh-host-contract.js'
 import { withNativePeer } from '../dsh-native-peer.js'
+import { isAuxiliarySession } from '../dsh-session-address.js'
 import { REPLY_TEXT_MAX_BYTES } from './reply-text.js'
 
 type Row = Record<string, any>
@@ -84,7 +85,7 @@ export class DshClawbotHost implements ClawbotHost {
     for (const item of result.items) {
       if (!row(item) || !id(item.sessionId) || seen.has(item.sessionId)) throw fail('unavailable', '原生会话列表不完整，请刷新后重试。')
       seen.add(item.sessionId)
-      if (item.origin === 'subagent' || archived.has(item.sessionId) || typeof item.cwd !== 'string' || !item.cwd) continue
+      if (isAuxiliarySession(item.origin) || archived.has(item.sessionId) || typeof item.cwd !== 'string' || !item.cwd) continue
       const title = item.projections?.values?.title
       const matches = Array.isArray(workspaces) ? workspaces.filter(workspace => row(workspace) && id(workspace.id)
         && Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(item.sessionId)) : []
@@ -104,7 +105,7 @@ export class DshClawbotHost implements ClawbotHost {
     const observation = await query.observeSession(sessionId, { signal, projectionMode: 'none' })
     try {
       const header = observation?.header
-      if (!row(header) || header.id !== sessionId || header.origin === 'subagent'
+      if (!row(header) || header.id !== sessionId || isAuxiliarySession(header.origin)
         || !Number.isSafeInteger(header.createdAt) || typeof header.cwd !== 'string' || !header.cwd
         || !Number.isSafeInteger(observation.cursor) || observation.cursor < -1
         || typeof observation[Symbol.dispose] !== 'function') throw fail('unavailable', '无法核对本次会话身份。')
@@ -251,7 +252,7 @@ export class DshClawbotHost implements ClawbotHost {
       signal.throwIfAborted(); input.checkAdmission?.(); this.assertAccess?.()
       if (this.archived().has(input.sessionId)) throw fail('not-found', '此会话已归档，本条消息未发送。')
       const live = this.ctx.get('sessions')?.get(input.sessionId), current = this.ctx.get('agents')?.get(input.sessionId)
-      if (live && (live.header?.createdAt !== generation || live.header?.origin === 'subagent')
+      if (live && (live.header?.createdAt !== generation || isAuxiliarySession(live.header?.origin))
         || session && session !== live || agent && agent !== current || current?.session && current.session !== live)
         throw fail('session-changed', '准备附件时会话已变化，本条消息未发送。')
       session ??= live; agent ??= current
@@ -322,7 +323,7 @@ export class DshClawbotHost implements ClawbotHost {
       timer.unref()
       const checkSubject = (session: Row): boolean => {
         if (session?.id !== input.sessionId) return false
-        if (session.header?.createdAt !== generation || session.header?.origin === 'subagent'
+        if (session.header?.createdAt !== generation || isAuxiliarySession(session.header?.origin)
           || this.ctx.get('sessions')?.get(input.sessionId) !== session
           || observedSession && observedSession !== session) {
           stop('session-changed', '会话实例已变化，未转发无法确认归属的回复；请在电脑或小程序核对。')

@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { BUILTIN_ASSISTANTS, builtinAssistants, type BuiltinTemplateId, type BuiltinAssistantStatus } from './builtins.js'
-import { nativeAssistantCapabilitiesReady, nativeAssistantCodec, nativeAssistantCompositionDigest, parseNativeAssistantBase, transformNativeAssistantBase } from './native-adapter.js'
+import { nativeAssistantCapabilityState, nativeAssistantCodec, nativeAssistantCompositionDigest, parseNativeAssistantBase, transformNativeAssistantBase } from './native-preset.js'
+import { PROGRAM_GROUP_STATUS } from '../human-tools/availability.js'
 import { hostFeatureAccess } from '../feature-access.js'
 
 export type BuiltinAssistantHost = { get(name: string): any; provide(name: any, service: any): unknown; effect(callback: () => () => Promise<void>, label: string): unknown }
@@ -138,11 +139,12 @@ export class BuiltinAssistantComponent {
       this.lifetime.signal.throwIfAborted()
       if (!found || found.broken !== undefined || nativeAssistantCompositionDigest(actual) !== expected || found.name !== this.definition.name)
         return { ...base, state: 'unknown', nativeState: 'stale', reason: '内置助手的当前模式需核对，未按名称猜测它已可用。' }
-      if (!await nativeAssistantCapabilitiesReady(this.host, this.definition.presetId, this.lifetime.signal))
-        return { ...base, state: 'unknown', nativeState: 'unknown', reason: '助手模式已包含，但工作方法尚未接通；请核对微信连接插件状态。' }
+      const capability = await nativeAssistantCapabilityState(this.host, this.definition.presetId, this.lifetime.signal)
       this.lifetime.signal.throwIfAborted()
       if (expected !== this.expected || this.options.enabled?.() === false || !hostFeatureAccess(this.host).groupEnabled())
         return { ...base, ...(this.options.enabled ? { enabled: this.options.enabled() } : {}), state: 'unknown', nativeState: 'disabled', reason: '助手已暂停；已有会话和资料保留。' }
+      if (capability !== 'direct')
+        return { ...base, state: 'unknown', nativeState: 'unknown', reason: capability === 'program' ? PROGRAM_GROUP_STATUS : '助手模式已包含，但工作方法尚未接通；请核对微信连接插件状态。' }
       return { ...base, state: 'installed', nativeState: 'installed' }
     } catch { return { ...base, state: 'unknown', nativeState: 'unknown', reason: '暂时无法核对内置助手，请稍后刷新。' } }
   }

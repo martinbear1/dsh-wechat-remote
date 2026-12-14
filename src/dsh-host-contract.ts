@@ -2,10 +2,14 @@
 import { hostRuntimeVersion, type HostContext } from './dsh-host-context.js'
 import { withNativePeer, withNativePeerStream, type NativePeer } from './dsh-native-peer.js'
 import { resolveDshSessionAddress } from './dsh-session-address.js'
-import { archiveMobileSession, interruptMobileChild, promptMobileChild } from './dsh-mobile-session-actions.js'
+import { archiveMobileSession, interruptMobileChild, promptMobileChild, selectMobileChildModel, supportsSideFork } from './dsh-mobile-session-actions.js'
 import { resolveSubagentCatalogProjection } from './dsh-subagent-projection.js'
 export type { HostContext } from './dsh-host-context.js'
 type Row = Record<string, any>
+const movedSessionMethods = new Map<string, readonly [string, string]>([
+  ['modelCatalog', ['models', 'catalog']],
+  ['openWorkspacePath', ['desktopFiles', 'open']],
+])
 const contracts = new WeakMap<object, { duplex: boolean }>()
 /** Inspect only the RUNNING CLI, never another global/npm cache install. */
 export function runningDshVersion(entry = process.argv[1], ctx?: HostContext): string | undefined {
@@ -133,13 +137,25 @@ export async function invokeHostRemote(ctx: HostContext, gateway: Row, request: 
 }
 
 async function invokeAdmittedHostRemote(ctx: HostContext, gateway: Row, request: Row): Promise<unknown> {
+  // Alpha 4 split deployment-level operations out of session. Select the installed
+  // destination before the call so a denial or failed desktop open is never retried.
+  const target = request.namespace === 'session' ? movedSessionMethods.get(request.method) : undefined
+  if (target && (ctx.get?.('typert') as Row | undefined)?.local?.get?.(target.join('/'))) {
+    return gateway.invoke({ ...request, namespace: target[0], method: target[1] })
+  }
   const resolveAddress = (sessionId: string) => resolveDshSessionAddress({
     invoke: read => invokeAdmittedHostRemote(ctx, gateway, {...read, peer: request.peer}),
   }, sessionId, request.signal ?? new AbortController().signal)
   if (request.namespace === 'subagents' && request.method === 'interruptByParent') {
     return interruptMobileChild(ctx, gateway, request, resolveAddress)
   }
-  if (request.namespace === 'workspace' && request.method === 'archiveSession') {
+  if (request.namespace === 'subagents' && request.method === 'selectModelByUser') {
+    return selectMobileChildModel(ctx, gateway, request, resolveAddress)
+  }
+  if (request.namespace === 'session' && request.method === 'fork' && request.args?.request?.origin === 'side' && !supportsSideFork(ctx)) {
+    throw new Error('当前节点不支持原生侧聊，请升级 DSH 后重试')
+  }
+  if (request.namespace === 'workspace' && (request.method === 'archiveSession' || request.method === 'archiveAllSessions')) {
     return archiveMobileSession(ctx, gateway, request)
   }
   if (request.namespace === 'session' && request.method === 'prompt' && typeof request.args?.request?.sessionId === 'string') {

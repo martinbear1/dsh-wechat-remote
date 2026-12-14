@@ -61,3 +61,25 @@ export function visibleBundles(bundles: Row[], plugins: Row[], policy: CatalogPo
     && (b.installed === true || b.official === true || b.error !== undefined))
     .sort((a, b) => a.official === b.official ? rank(a.name) - rank(b.name) : a.official ? -1 : 1)
 }
+
+/** The desktop companion lists these seven bundles. Read installation state from
+ * the complete native inventory, including bundles hidden in the general catalog. */
+export function connectorStates(bundles: Row[], service: unknown) {
+  if (!plain(service) || typeof service.watchServers !== 'function') return
+  const byName = new Map(bundles.map(b => [b.name, b]))
+  return ['feishu', 'wecom', 'dingtalk', 'tencent-meeting', 'notion', 'tencent-docs', 'linear'].map(id => {
+    const bundle = byName.get('@deepseek-ai/dsh-' + id)
+    return { id, state: bundle?.installed !== true ? 'missing' : bundle.enabled ? 'enabled' : 'installed' }
+  })
+}
+
+/** Format only on demand using the host's public grammar. Older hosts have no such export. */
+export async function installedBundleMention(profile: unknown, bundle: Row, label: string): Promise<string | undefined> {
+  if (bundle.installed !== true || !plain(profile) || typeof profile.installAnchor !== 'string' || !isAbsolute(profile.installAnchor)) return
+  try {
+    const require = createRequire(profile.installAnchor)
+    const grammar = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-plugin-manager/grammar')).href)
+    if (!grammar.isPluginPackageName(bundle.name)) return
+    return grammar.formatPluginMention({ packageName: bundle.name, label })
+  } catch { return }
+}

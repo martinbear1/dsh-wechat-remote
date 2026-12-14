@@ -32,8 +32,17 @@ export function installImportedContinuation(ctx: Row, engine: Row, instruction: 
       // price the SAME step's admitted capability schemas through the public
       // registry. This is a conservative byte estimate (PTC SDK text remains
       // in sections), not a second assembly or an override of native tools.
-      const admittedTools = !Array.isArray(result.tools) && typeof ctx.tools?.schemas === 'function'
-        ? ctx.tools.schemas(context.agent, context.toolSet) : undefined
+      let admittedTools
+      if (!Array.isArray(result.tools)) {
+        const step = context.toolStep
+        if (step?.agent === context.agent && Array.isArray(step.declarations)) {
+          const sdk = '@deepseek-ai/dsh-tools'
+          const { projectToolSchema } = await import(sdk)
+          admittedTools = step.declarations.map((definition: Row) => projectToolSchema(definition, false))
+        } else if (typeof ctx.tools?.schemas === 'function') {
+          admittedTools = ctx.tools.schemas(context.agent, context.toolSet)
+        }
+      }
       assemblies.set(context.agent, { presentation: result, admittedTools })
     }
     return result

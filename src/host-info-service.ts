@@ -8,6 +8,9 @@
  */
 import { readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
+import { hasTimeline } from './dsh-timeline-reports.js'
+import { nodeVoiceMethods } from './node-voice.js'
+import { mobileSessionCapabilities } from './dsh-mobile-session-actions.js'
 import { fileURLToPath } from 'node:url'
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -118,6 +121,7 @@ export class WechatHostInfoService extends TypertRemoteService {
     void request
     signal.throwIfAborted()
     const descriptor = loadAgentDescriptor(this.ctx)
+    const voice = nodeVoiceMethods(this.ctx)
     const schedulesService = this.ctx.get('wechatSchedules')
     let schedules: ScheduledStatus | undefined
     let accountAvailable = false
@@ -146,6 +150,11 @@ export class WechatHostInfoService extends TypertRemoteService {
         agentVersion: descriptor.agentVersion,
         hostPlatform: descriptor.hostPlatform,
         capabilities: [...descriptor.capabilities, ...(this.privateUpdatesReady?.() ? [{ id: 'human.private-updates', version: 1 }] : []),
+          ...mobileSessionCapabilities(this.ctx),
+          ...(hasTimeline(this.ctx) && resolveTypertGateway(this.ctx) ? [
+            { id: 'session.timeline-reports', version: 1 }, { id: 'session.timeline-trees', version: 1 },
+          ] : []),
+          ...(voice.reading || voice.recognition ? [{ id: 'dsh.voice', version: 1 }] : []),
           ...(resolveTypertGateway(this.ctx) ? [{ id: 'wechat.attachment-reference', version: 1 }] : []),
           ...((this.ctx.get('wechatClawbot') as { available?: () => boolean } | undefined)?.available?.() ? [{ id: 'wechat.clawbot', version: 1 }] : []),
           // Availability of our client adapter is separate from the native

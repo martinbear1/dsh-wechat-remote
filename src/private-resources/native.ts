@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { COLLABORATION_COMPONENT_ID, nativeAssistantCapabilitiesReady, nativeAssistantCodec, nativeAssistantCompositionDigest, nativeCollaborationModule, parseNativeAssistantBase, type NativePresetCodec } from '../assistant-presets/native-adapter.js'
+import { COLLABORATION_COMPONENT_ID, nativeAssistantCapabilityState, nativeAssistantCodec, nativeAssistantCompositionDigest, nativeCollaborationModule, parseNativeAssistantBase, type NativePresetCodec } from '../assistant-presets/native-preset.js'
+import type { GroupToolAvailability } from '../human-tools/availability.js'
 import type { FeatureAccess } from '../feature-access.js'
 import { assistantGuidance, type AssistantDefinition } from '../assistant-presets/definition.js'
 import { resourceAssistant, resourceError, resourcePresetId, RESOURCE_PROMPT_MAX_BYTES, type ResourcePreset } from './contract.js'
@@ -163,21 +164,21 @@ export class NativeResourceRegistry {
       if (group) this.groups.add(id)
     } catch (error) { await dispose?.(); throw error }
   }
-  async groupReady(resource: ResourcePreset, signal: AbortSignal): Promise<boolean> {
+  async groupCapability(resource: ResourcePreset, signal: AbortSignal): Promise<GroupToolAvailability> {
     const id = resourcePresetId(resource)
-    if (!resourceAssistant(resource) || !this.groupAvailable() || !this.groups.has(id) || !this.owned.has(id)) return false
+    if (!resourceAssistant(resource) || !this.groupAvailable() || !this.groups.has(id) || !this.owned.has(id)) return 'unknown'
     const caller = signal
     signal = AbortSignal.any([signal, this.groupLifetime.signal])
     try {
       const registry = this.registry(), loaded = await this.wait<any>(() => registry.resolve(id), undefined, signal)
       const anchor = this.options.codec ? undefined : this.host.get('profileContext')?.installAnchor
       const codec = this.options.codec || (typeof anchor === 'string' ? await this.wait(() => nativeAssistantCodec(anchor), undefined, signal) : undefined)
-      if (!codec || loaded?.id !== id || loaded.broken !== undefined) return false
+      if (!codec || loaded?.id !== id || loaded.broken !== undefined) return 'unknown'
       const actual = parseNativeAssistantBase(codec, await this.wait<any>(() => registry.readDocument(id), undefined, signal), id)
-      if (nativeAssistantCompositionDigest(actual) !== this.expected.get(id)) return false
-      const ready = await this.wait(() => nativeAssistantCapabilitiesReady(this.host, id, signal), undefined, signal)
-      return ready && this.groupAvailable() && this.groups.has(id) && this.owned.has(id)
-    } catch { caller.throwIfAborted(); return false }
+      if (nativeAssistantCompositionDigest(actual) !== this.expected.get(id)) return 'unknown'
+      const capability = await this.wait(() => nativeAssistantCapabilityState(this.host, id, signal), undefined, signal)
+      return this.groupAvailable() && this.groups.has(id) && this.owned.has(id) ? capability : 'unknown'
+    } catch { caller.throwIfAborted(); return 'unknown' }
   }
   close(): Promise<void> {
     if (this.closing) return this.closing

@@ -91,7 +91,18 @@ export function historyDetailDocument(entry: Row, _call?: Row): DetailDocument {
     case 'compaction/summary': content({ content: data.summary }, '摘要'); break
     case 'command/run': text('命令', data.name); text('参数', data.args, 'code'); break
     case 'command/done': text('结果', data.text); break
-    case 'request/header': text('模型', data.model); text('提供方', data.provider); break
+    case 'system/message': {
+      const source = data.message?.source
+      if (Array.isArray(source?.sections)) text('本次指令来源', source.sections.filter(record).map((s: Row) => ({ name: s.name, state: s.state })))
+      content(data.message, '指令正文'); break
+    }
+    case 'request/header':
+      text('模型', data.header?.config?.model ?? data.model); text('提供方', data.header?.config?.provider ?? data.provider)
+      if (Array.isArray(data.header?.tools)) text('本次工具', data.header.tools.map((tool: Row) => tool?.name).filter((name: unknown) => typeof name === 'string'))
+      break
+    case 'llm/retry': case 'llm/retry-started':
+      text('重试', pick(data, ['turn', 'step', 'retry', 'maxRetries', 'delayMs']))
+      text('原因', data.failure && pick(data.failure, ['code', 'message'])); break
   }
   if (overflow) return { parts: [notice('此记录超过手机详情读取上限，请在电脑端查看完整内容。')] }
   return { parts: parts.length ? parts : [notice('此事件没有可供手机展示的正文；内部元数据不在这里展开。')] }
@@ -146,7 +157,18 @@ export function historyRecordPreview(entry: Row): Row {
     case 'compaction/summary': summary = { ...common, compactionId: data.compactionId, summary: content(data.summary) }; break
     case 'command/run': summary = { ...common, name: data.name, args: clipped(prose(data.args)) }; break
     case 'command/done': summary = { ...common, text: clipped(data.text) }; break
-    case 'request/header': summary = pick(data, ['model', 'provider']); break
+    case 'system/message': summary = { ...common, message: { role: 'system', content: content(data.message?.content) } }; break
+    case 'llm/retry': case 'llm/retry-started':
+      summary = { ...common, ...pick(data, ['retry', 'maxRetries', 'delayMs']) }; break
+    case 'request/header': {
+      const tools = data.header?.tools
+      // Preserve a complete name catalog for comparison or omit it. A partial
+      // catalog would falsely report tool removals at the next header.
+      const catalog = Array.isArray(tools) && tools.length <= 256 && tools.every(t => typeof t?.name === 'string' && t.name.length <= 128)
+        ? { tools: tools.map(t => ({name: t.name})) } : {}
+      summary = { ...common, ...pick(data, ['model', 'provider']), header: { config: pick(data.header?.config || {}, ['model', 'provider']), ...catalog } }
+      break
+    }
     // State events cannot be shortened without changing their meaning.
     default: summary = data
   }

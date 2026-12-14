@@ -24,7 +24,7 @@ import { exact, fail, row, type WorkflowDataStore, type WorkflowScope } from '..
 import type { WorkflowTransport } from '../human-workflow/transport.js'
 import { registerHumanWorkflowSkill } from '../human-workflow/dsh-skill.js'
 import { AssistantRegistry } from '../assistant-presets/registry.js'
-import { createNativeAssistantAdapter } from '../assistant-presets/native-adapter.js'
+import { createNativeAssistantAdapter } from '../assistant-presets/native-installation.js'
 import type { NativeAssistantAdapter } from '../assistant-presets/types.js'
 import { AssistantSessionIntents } from '../assistant-presets/session-intents.js'
 import { AssistantBusinessRecords } from '../assistant-presets/business.js'
@@ -125,6 +125,9 @@ export class HumanToolsService extends TypertRemoteService {
     hostFeatureAccess(this.host).assertCurrent('group_assistant')
     if (!this.core) throw disabled()
     return this.modelCapabilities.mount(ctx)
+  }
+  hasMountedTools(scope: object, names: readonly string[]): boolean {
+    return this.modelCapabilities.hasMountedTools(scope, names)
   }
   private async initialize(config: HumanToolsConfig): Promise<void> {
     if (!dshHumanToolsAvailable(this.host)) throw new Error('此DSH不支持原生工具/会话上下文')

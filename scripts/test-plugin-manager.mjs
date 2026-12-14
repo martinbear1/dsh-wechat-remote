@@ -140,3 +140,27 @@ test('a platform-rejected official install target is never enabled from the mobi
  const d=await f.call('detail',{id:'bundle:'+b.name});assert.equal(d.item.canInstall,false)
  await assert.rejects(f.call('install',{id:d.item.id,expectedRevision:d.item.revision,confirm:true}),{code:'operation_unavailable'})
 })
+
+test('native connector projection uses the active companion and complete bundle inventory', async () => {
+  const f = fixture()
+  assert.equal((await f.call('list')).connectors, undefined)
+  f.services.connectors = { watchServers() { throw new Error('connector credentials must never be requested') } }
+  f.bundles.push({name:'@deepseek-ai/dsh-linear', enabled:true, installed:true, rows:[], overrides:[]},
+    {name:'@deepseek-ai/dsh-notion', enabled:false, installed:true, rows:[], overrides:[]})
+  const { connectors } = await f.call('list')
+  assert.equal(connectors.length, 7)
+  assert.deepEqual(connectors.find(c => c.id === 'linear'), {id:'linear',state:'enabled'})
+  assert.deepEqual(connectors.find(c => c.id === 'notion'), {id:'notion',state:'installed'})
+  assert.equal(connectors.find(c => c.id === 'wecom').state, 'missing')
+  assert.equal(f.calls.length, 0)
+})
+
+test('the optional mention uses the installed host grammar', {skip: !process.env.HARNESS_TEST_GRAMMAR_ANCHOR}, async () => {
+  const f = fixture()
+  f.services.profileContext = {installAnchor: process.env.HARNESS_TEST_GRAMMAR_ANCHOR}
+  const detail = await f.call('detail', {id:'bundle:sample'})
+  if (process.env.HARNESS_EXPECT_PLUGIN_MENTION === '1') assert.equal(detail.mention, '@[sample](dsh-plugin:sample)')
+  else assert.equal(detail.mention, undefined)
+  const missing = await f.call('detail', {id:'bundle:@deepseek-ai/dsh-subagent-codex'})
+  assert.equal(missing.mention, undefined)
+})

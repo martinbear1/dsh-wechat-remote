@@ -22,6 +22,7 @@ export declare function credentialRevision(forms: Data[]): string;
 export declare function effective(forms: Data[], changes: Data[], ns: string, path: string[]): unknown;
 /** Only this audited object-array field is eligible for writes; other complex schemas stay desktop-only. */
 export declare function hasModelRouteSchema(form: Data | undefined): boolean;
+export declare function readAloudView(controller: Data | undefined, signal: AbortSignal): Promise<PluginPresentation['readAloud']>;
 export declare function speechView(host: PresentationHost): Promise<SpeechPresentation | undefined>;
 /** Native Computer Use observations: app ids and names, never local executable paths or arbitrary icon markup. */
 export declare function cuaView(host: PresentationHost, forms: Data[]): Promise<PluginPresentation['cua']>;

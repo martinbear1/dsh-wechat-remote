@@ -3,6 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { invokeLegacyRpc, invokeLegacyPermissionRpc, parseLegacyClientRequest, resolveTypertGateway, type TypertGatewayLike } from './dsh-protocol-compat.js'
 import { DshRealtimeCompatibility, type LegacyRealtimePeer } from './dsh-realtime-compat.js'
 import { objectRpcBudget } from './object-transfer-budget.js'
+import { hasTimeline, timelineReports } from './dsh-timeline-reports.js'
+import { NodeVoice, nodeVoiceMethods, voiceError } from './node-voice.js'
 import type { PrivateInputNative } from './human-workflow/private-input-native.js'
 
 export interface CompatibilityHttpRequest {
@@ -45,6 +47,7 @@ export class DshCompatibilityApi implements DshCompatibilityTransport {
   readonly realtime: DshRealtimeCompatibility
   private readonly connections = new Set<DshCompatibilityApi>()
   private disposed = false
+  private voice?: NodeVoice
   constructor(private readonly ctx: Context, private readonly dshPort?: number, private readonly owner?: DshCompatibilityApi) {
     this.realtime = new DshRealtimeCompatibility(ctx)
   }
@@ -120,6 +123,26 @@ export class DshCompatibilityApi implements DshCompatibilityTransport {
         return response(200, await this.realtime.respond(body))
       }
       const legacy = parseLegacyClientRequest(decodeURIComponent(url.pathname.slice(5)), body)
+      if (legacy.method === 'wechatTimelineReports') {
+        if (!gateway || !this.owner || !hasTimeline(this.ctx)) return response(403, { error: '此节点未提供时间线报告' })
+        try {
+          const value = await timelineReports(gateway, legacy.payload, AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]))
+          return response(200, { type: 'server-response', rpcId: legacy.rpcId, result: { ok: true, value } })
+        } catch {
+          return response(200, { type: 'server-response', rpcId: legacy.rpcId, result: { ok: false, error: {
+            code: 'timeline/unavailable', message: '暂时无法读取这份会话报告，请返回列表刷新。' } } })
+        }
+      }
+      if (legacy.method === 'wechatVoice') {
+        if (!gateway || !this.owner) return response(403, { error: '请通过已配对的电脑节点使用语音' })
+        this.voice ??= new NodeVoice(gateway, () => nodeVoiceMethods(this.ctx))
+        try {
+          const value = await this.voice.call(legacy.payload, AbortSignal.any([request.signal, AbortSignal.timeout(40_000)]))
+          return response(200, { type: 'server-response', rpcId: legacy.rpcId, result: { ok: true, value } })
+        } catch (error) {
+          return response(200, { type: 'server-response', rpcId: legacy.rpcId, result: { ok: false, error: voiceError(error) } })
+        }
+      }
       const ownerInput = legacy.payload.ownerInput
       delete legacy.payload.ownerInput
       if(legacy.method==='session.prompt' && Array.isArray(legacy.payload.content)) {
@@ -171,6 +194,13 @@ export class DshCompatibilityApi implements DshCompatibilityTransport {
   }
 
   connectEvents(path: string, peer: LegacyRealtimePeer): () => void {
+    if (path.startsWith('/api/wechatVoiceStream?')) {
+      if (this.disposed || !this.owner || !this.voice) throw new Error('朗读连接已结束')
+      const params = new URLSearchParams(path.slice(path.indexOf('?') + 1))
+      const segment = params.get('segment'), played = params.get('played')
+      if (!segment || !played || !/^\d{1,4}$/.test(segment) || !/^\d{1,9}$/.test(played)) throw new Error('朗读进度无效')
+      return this.voice.openSegment(params.get('id') ?? '', Number(segment), Number(played), peer)
+    }
     if (path !== '/api/events.mux' && path !== '/api/events.host') {
       throw new Error('Unsupported DSH event stream')
     }
@@ -181,6 +211,7 @@ export class DshCompatibilityApi implements DshCompatibilityTransport {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.voice?.dispose()
     for (const connection of this.connections) connection.dispose()
     this.connections.clear()
     this.owner?.connections.delete(this)

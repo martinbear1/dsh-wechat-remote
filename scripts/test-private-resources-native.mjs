@@ -57,14 +57,18 @@ if (!childStage) {
   const { default: Projection } = await load('@deepseek-ai/dsh-session-projection')
   const { default: SystemPrompt, renderPrompt } = await load('@deepseek-ai/dsh-system-prompt')
   const { default: AgentPresets } = await load('@deepseek-ai/dsh-agent-preset-registry')
-  const { SessionStore } = await load('@deepseek-ai/dsh-session')
+  const { default: legacyStore } = await load('@deepseek-ai/dsh-session')
+  const sessionServices = legacyStore ? [legacyStore] : [
+    (await load('@deepseek-ai/dsh-session-store')).default,
+    (await load('@deepseek-ai/dsh-session-data-persisted')).default,
+  ]
   const { default: AgentRegistry } = await load('@deepseek-ai/dsh-agent')
   const { AgentLoop } = await load('@deepseek-ai/dsh-agent-loop')
   const { ToolRuntime } = await load('@deepseek-ai/dsh-tools')
   const { SessionController } = await load('@deepseek-ai/dsh-api-session-controller')
   const { default: Typert } = await load('@deepseek-ai/dsh-typert-registry')
   const persistenceModule = await load('@deepseek-ai/dsh-session-persistence-jsonl')
-  const { default: SessionQuery } = await load('@deepseek-ai/dsh-session-query')
+  const { SqliteSessionQueryEngine: SessionQuery } = await load('@deepseek-ai/dsh-session-query-sqlite')
   const codec = await nativeAssistantCodec(anchor), directory = path.join(work, 'local-library')
   const libraries = [], leases = []
   let ctx
@@ -72,13 +76,15 @@ if (!childStage) {
     ctx = new Context(); ctx.baseUrl = pathToFileURL(path.join(work, 'dsh/')).href
     await ctx.plugin(Loader); await ctx.plugin(Projection); await ctx.plugin(SystemPrompt, {})
     ctx.loader.builtins.privateResourcePrompt = ResourcePromptData
-    await ctx.plugin(SessionStore); await ctx.plugin(AgentRegistry)
+    for (const service of sessionServices) await ctx.plugin(service)
+    await ctx.plugin(AgentRegistry)
     await ctx.plugin(ToolRuntime, {}); await ctx.plugin(Typert)
+    if (typeof ctx.tools.setRoot === 'function') await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native'))
     if (typeof ctx.tools.setExecutor === 'function') await ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
     // Cordis accepts both the older default service class and the current
     // native { apply, Config } plugin; do not bypass provider lifecycle.
     await ctx.plugin(persistenceModule.default ?? persistenceModule, { root: path.join(work, 'synthetic-sessions'), compression: 'none' })
-    await ctx.plugin(SessionQuery)
+    await ctx.plugin(SessionQuery, { path: ':memory:', openAt: 'never' })
     const model = { provider: 'fixture', model: 'no-network' }
     ctx.provide('agentDefaultModel', { currentSelection: () => model })
     ctx.provide('llm', { listProviders: () => [{ id: 'fixture' }], resolveCallConfig: async value => value,
@@ -90,8 +96,14 @@ if (!childStage) {
       async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id) } }
     ctx.provide('workspaceRegistry', { archivedSessionIds: [], list: () => [workspace],
       get: id => id === workspace.id ? workspace : undefined })
-    ctx.provide('fs', { resolve() { throw Error('no filesystem tool in fixture') } })
-    await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 10 })
+    ctx.provide('fs', {
+      async resolve(value) {
+        assert.equal(path.resolve(value), path.resolve(work), 'the fixture resolves only its temporary workspace')
+        return { path: fs.realpathSync(work) }
+      },
+      processPath(target) { assert.equal(target.path, fs.realpathSync(work)); return target.path },
+    })
+    await ctx.plugin(AgentLoop, { maxParallelToolCalls: 10 })
     // Mount the controller as the real Host does; its asynchronous service
     // initialization needs the authorization and Gateway providers.
     const access = await load('@deepseek-ai/dsh-api-remote-access')
@@ -119,7 +131,11 @@ if (!childStage) {
     const library = createLibrary(); await library.start(); assert(!fs.existsSync(directory))
     const sha = value => createHash('sha256').update(value).digest('hex')
     const literal = '  你是 {{user}} 的朋友。\r\n保留 {{bad syntax!}}、{{model}}、未闭合 {{ 和中文 😊\n  '
-    const expectedPrompt = [globalPrompt, literal, 'Native suffix.'].filter(Boolean).join('\n\n')
+    // The 0.3 renderer trims section boundaries. Use its public literal-section
+    // renderer as the oracle and separately check the authored source bytes.
+    const expectedFor = role => renderPrompt({ sections: [globalPrompt, role, 'Native suffix.']
+      .map(text => ({ text, interpolate: false })), variables: {} })
+    const expectedPrompt = expectedFor(literal)
     const pack = patch => {
       const resource = { schemaVersion: 1, kind: 'preset', resourceId: 'story-helper', version: '1.0.0', name: '故事角色',
         description: 'Native isolated fixture', basePreset: 'standard', systemPrompt: literal, ...patch }
@@ -130,6 +146,8 @@ if (!childStage) {
     assert.equal(installed.status, 'installed', installed.message)
     assert((await ctx.agentPresets.list()).some(row => row.id === installed.presetId && !row.broken))
     const lease = await ctx.agentPresets.acquireScope(installed.presetId); leases.push(lease)
+    assert.equal((await ctx.systemPrompt.assemble({ scope: lease.key })).variables.harness_private_resource_prompt,
+      literal, 'the native prompt variable contains the exact authored whitespace and braces')
     assert.equal(renderPrompt(await ctx.systemPrompt.assemble({ scope: lease.key })), expectedPrompt, 'authored braces remain literal through the real native systemPrompt renderer')
     assert(!renderPrompt(await ctx.systemPrompt.assemble()).includes('你是'), 'private persona must not leak into global/default scopes')
     const created = await controller.create({ workspaceId: 'fixture-workspace', agentPreset: installed.presetId })
@@ -196,7 +214,7 @@ if (!childStage) {
       assert(resumedEvents.slice(saved.history.length).every(event => event.type === 'session/end-seed'),
         'only the native cold-resume boundary may be appended; resource library does not rewrite history')
       const role = saved.row.version === '1.0.0' ? literal : 'Version two {{user}}.'
-      assert.equal(renderPrompt(await ctx.systemPrompt.assemble({ scope: coldAgent })), [globalPrompt, role, 'Native suffix.'].filter(Boolean).join('\n\n'),
+      assert.equal(renderPrompt(await ctx.systemPrompt.assemble({ scope: coldAgent })), expectedFor(role),
         'cold native resume resolves the correct explicitly retained installed resource version')
     }
     const reopened = await controller.create({ workspaceId: 'fixture-workspace', agentPreset: installed.presetId })

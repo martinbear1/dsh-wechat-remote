@@ -373,3 +373,22 @@ for(const registry of [{local:{get:()=>({parameters:[{wire:'unknown'}]})}},{loca
  const resolved=resolveTypertGateway({get:key=>key==='typertGateway'?permissionGateway:key==='typert'?registry:undefined})
  assert.throws(()=>commandArguments(resolved,{agentId:'s',line:'/permission'}))
 }
+
+{
+  const { invokeHostRemote } = await import('../lib/dsh-host-contract.js')
+  for (const [method, native] of [['modelCatalog', ['models','catalog']], ['openWorkspacePath', ['desktopFiles','open']]]) {
+    const signal = new AbortController().signal
+    const args = method === 'modelCatalog' ? {} : {request:{path:'fixture.txt'}}
+    for (const modern of [false,true]) {
+      const ctx = { get: name => name === 'typert' ? {local:{get:id => modern && id === native.join('/')}} : undefined }
+      const calls = []
+      const req = { namespace:'session', method, signal, args }
+      const denial = Object.assign(new Error('denied'),{code:'forbidden'})
+      await assert.rejects(invokeHostRemote(ctx,{invoke:read=>{calls.push(read);throw denial}},req),e=>e===denial)
+      assert.equal(calls.length,1)
+      assert.deepEqual([calls[0].namespace,calls[0].method],modern?native:['session',method])
+      assert.equal(calls[0].args,args)
+      assert.equal(calls[0].signal,signal)
+    }
+  }
+}

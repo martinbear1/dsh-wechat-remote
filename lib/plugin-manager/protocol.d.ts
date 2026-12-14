@@ -139,6 +139,12 @@ export interface PluginPresentation {
             fetchProvider: string;
         };
     };
+    readAloud?: {
+        revision: string;
+        voice: string;
+        voices: string[];
+        canConfigure: boolean;
+    };
     speech?: SpeechPresentation;
     cua?: {
         revision: string;
@@ -173,6 +179,7 @@ export interface SpeechPresentation {
     selection: {
         providerId: string;
         language: string;
+        mode?: 'auto' | 'explicit';
     };
     canConfigure: boolean;
     canPrepare: boolean;
@@ -191,6 +198,7 @@ export interface SpeechPresentation {
         };
         preparation: {
             phase: string;
+            unavailable?: true;
             completedBytes?: number;
             totalBytes?: number;
             startedAt?: number;

@@ -1,6 +1,6 @@
 # Agent远程管理助手
 
-**插件 1.7.20** 改善新版 DSH 兼容性、历史会话导入和会话显示。大文件导入及手机显示设置同步需配套小程序 **1.7.15 或更新版本**；旧版小程序可继续使用已有功能。
+**微信连接插件 1.7.21** 适配 DSH 0.3.0 的侧栏和模型选择。配套小程序 **1.7.16 或更新版本**，可在手机查看会话时间线、同步置顶顺序，使用已配对电脑听写和朗读。具体入口根据电脑提供的能力显示。
 
 **在微信里，接着用自己电脑上的 DeepSeek Harness。**
 
@@ -8,14 +8,14 @@
 
 **手机端入口：微信搜索小程序「Agent远程管理助手」。** 电脑需保持开机、联网，并运行 DSH。支持局域网直连与端到端加密公网连接。
 
-当前公开正式版本：**1.7.20** · [下载与更新说明](https://github.com/martinbear1/dsh-wechat-remote/releases)
+当前公开正式版本：**1.7.21** · [下载与更新说明](https://github.com/martinbear1/dsh-wechat-remote/releases)
 
 ## 一、安装：在电脑 DSH 中添加插件
 
 打开电脑上的 **DSH → 插件 → 添加插件**，复制下面的包名，安装并启用。Web 与 Desktop 使用同一个包名：
 
 ```text
-dsh-wechat-remote@1.7.20
+dsh-wechat-remote@1.7.21
 ```
 
 按安装结果确认是否已生效；如提示需要重启，请结束任务后正常重启对应 DSH。然后打开 **设置 → 微信连接**，或进入 **微信连接插件详情**。
@@ -24,7 +24,7 @@ dsh-wechat-remote@1.7.20
 
 *图为已有版本的界面示例；安装请复制上方当前版本的包名。*
 
-本版可通过 [npm](https://www.npmjs.com/package/dsh-wechat-remote/v/1.7.20) 或 [GitHub Releases](https://github.com/martinbear1/dsh-wechat-remote/releases/tag/v1.7.20) 获取，也可使用 `dsh-wechat-remote@latest`。完整安装包为 `dsh-wechat-remote-1.7.20.tgz`；带 `harness-remote-` 前缀的包供更新器使用。新包可能受安装环境的等待策略影响，请核对实际安装版本。没有图形插件管理器的旧 Web 环境，见 [安装与更新说明](docs/NATIVE-INSTALL.md)。
+本版可通过 [npm](https://www.npmjs.com/package/dsh-wechat-remote/v/1.7.21) 或 [GitHub Releases](https://github.com/martinbear1/dsh-wechat-remote/releases/tag/v1.7.21) 获取，也可使用 `dsh-wechat-remote@latest`。完整安装包为 `dsh-wechat-remote-1.7.21.tgz`；带 `harness-remote-` 前缀的包供更新器使用。新包可能受安装环境的等待策略影响，请核对实际安装版本。没有图形插件管理器的旧 Web 环境，见 [安装与更新说明](docs/NATIVE-INSTALL.md)。
 
 ## 二、配对：在「Agent远程管理助手」小程序里扫码
 
@@ -49,7 +49,7 @@ dsh-wechat-remote@1.7.20
 <details>
 <summary>旧版升级与安装问题</summary>
 
-- Web 插件 `1.7.13` 若提示“请回到 DSH 原生插件管理页更新”，请正常停止 Web，在原系统用户及环境下运行 `npx -y dsh-wechat-remote@1.7.20`。安装器替换原插件并保留配对与会话，不修改 Desktop。详见 [Web 旧版升级说明](docs/NATIVE-INSTALL.md#web-旧版提示请回到-dsh-原生插件管理页更新)。Desktop `1.7.13` 继续使用插件内更新入口。
+- Web 插件 `1.7.13` 若提示“请回到 DSH 原生插件管理页更新”，请正常停止 Web，在原系统用户及环境下运行 `npx -y dsh-wechat-remote@1.7.21`。安装器替换原插件并保留配对与会话，不修改 Desktop。详见 [Web 旧版升级说明](docs/NATIVE-INSTALL.md#web-旧版提示请回到-dsh-原生插件管理页更新)。Desktop `1.7.13` 继续使用插件内更新入口。
 - 从旧 `1.7.14` 首次升级后，如连接暂时不可用或反复重连，请结束任务后完整退出并重开对应 DSH，无需反复安装或重新配对。
 - 重复添加相同包名可能提示“已安装”，不代表完成更新。历史命令行安装不要再叠加另一份插件。
 - 下载或安装失败时，按入口提示检查网络并重试；结果不明时先保留日志与数据，不要删除配对或降低 DSH 版本。

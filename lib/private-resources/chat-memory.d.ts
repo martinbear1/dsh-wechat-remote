@@ -12,7 +12,7 @@ export declare function recallQueryParts(queries: string[]): string[];
 export declare function installChatMemory(ctx: Row, native: {
     extractSessionEventText(event: any): string;
     compileSessionTextFilter(text: string): RegExp;
-}): Row[];
+}, registry?: Row): Row[];
 export declare function apply(ctx: Row): Promise<void>;
 export declare const inject: string[];
 export {};

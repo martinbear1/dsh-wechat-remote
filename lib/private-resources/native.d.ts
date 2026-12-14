@@ -1,4 +1,5 @@
-import { type NativePresetCodec } from '../assistant-presets/native-adapter.js';
+import { type NativePresetCodec } from '../assistant-presets/native-preset.js';
+import type { GroupToolAvailability } from '../human-tools/availability.js';
 import { type AssistantDefinition } from '../assistant-presets/definition.js';
 import { type ResourcePreset } from './contract.js';
 export interface ResourceHost {
@@ -41,7 +42,7 @@ export declare class NativeResourceRegistry {
      * for the very gate that is unloading. Ordinary resources never join it. */
     suspendGroups(): Promise<void>;
     register(resource: ResourcePreset): Promise<void>;
-    groupReady(resource: ResourcePreset, signal: AbortSignal): Promise<boolean>;
+    groupCapability(resource: ResourcePreset, signal: AbortSignal): Promise<GroupToolAvailability>;
     close(): Promise<void>;
     unregister(resource: Pick<ResourcePreset, 'resourceId' | 'version'>): Promise<void>;
 }

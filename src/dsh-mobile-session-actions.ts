@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { HostContext } from './dsh-host-context.js'
 import type { DshSessionAddress } from './dsh-session-address.js'
 import { resolveExactArrayProjection } from './dsh-subagent-projection.js'
@@ -6,7 +7,39 @@ type Row = Record<string, any>
 type ResolveAddress = (id: string) => Promise<DshSessionAddress>
 
 function descriptor(ctx: HostContext, method: string): Row | undefined {
-  return (ctx.get('typert') as Row | undefined)?.local?.get?.(method)
+  return (ctx.get?.('typert') as Row | undefined)?.local?.get?.(method)
+}
+
+export function mobileSessionCapabilities(ctx: HostContext) {
+  const features = []
+  if (descriptor(ctx, 'workspace/archiveAllSessions')) features.push({ id: 'workspace.archive-all', version: 2 })
+  if (descriptor(ctx, 'subagents/selectModelByUser')) features.push({ id: 'session.child-model', version: 1 })
+  if (supportsSideFork(ctx)) features.push({ id: 'session.side', version: 1 })
+  return features
+}
+
+export function supportsSideFork(ctx: HostContext): boolean {
+  try {
+    const codec = descriptor(ctx, 'session/fork')?.parameters?.find((p: Row) => p.wire === 'request')?.codec
+    const schema = typeof codec?.create === 'function' ? codec.create() : codec?.schema
+    return schema?.safeParse?.({sessionId: 'sample', origin: 'side'})?.data?.origin === 'side'
+  } catch { return false }
+}
+
+/** Preserve the ordinary selectModel overload. Only resolve the catalog for an
+ * explicitly targeted child, and let DSH own authorization and persistence. */
+export async function selectMobileChildModel(ctx: HostContext, gateway: Row, request: Row, resolveAddress: ResolveAddress) {
+  const {childSessionId, provider, model, reasoningEffort} = request.args.request
+  const child = await resolveAddress(childSessionId)
+  if (child.kind !== 'subagent' || child.mode !== 'continuable' || !descriptor(ctx, 'subagents/selectModelByUser'))
+    throw new Error('此节点或子代理不支持切换模型')
+  request.signal?.throwIfAborted()
+  const result = await gateway.invoke({...request, namespace: 'subagents', method: 'selectModelByUser',
+    args: {request: {childSessionId: child.childSessionId, provider, model, ...(reasoningEffort === undefined ? {} : {reasoningEffort})}}})
+  if (result?.selected?.provider !== provider || result?.selected?.model !== model
+    || (reasoningEffort !== undefined && result.selected.reasoningEffort !== reasoningEffort))
+    throw Object.assign(new Error('子代理模型保存结果尚未确认，请重新查看当前模型'), {code:'subagent/model-selection-unconfirmed'})
+  return result
 }
 
 export async function interruptMobileChild(ctx: HostContext, gateway: Row, request: Row, resolveAddress: ResolveAddress) {
@@ -54,15 +87,13 @@ export async function promptMobileChild(ctx: HostContext, gateway: Row, request:
   return {accepted: true}
 }
 
-export async function archiveMobileSession(ctx: HostContext, gateway: Row, request: Row) {
-  if (typeof (ctx.get('worktrees') as Row | undefined)?.cleanupOf !== 'function') return gateway.invoke(request)
-  const sessionId = request.args?.request?.sessionId
+async function checkArchiveWorktree(ctx: HostContext, gateway: Row, request: Row, sessionId: string) {
   const projection = await gateway.invoke({...request, namespace: 'session', method: 'projections', args: {request: {sessionId}}})
   const exact = await resolveExactArrayProjection(ctx, sessionId, projection, request.signal, 'worktree')
   const entries = exact?.values?.worktree
   if (exact?.kind !== 'sequenced' || !Number.isSafeInteger(exact.asOfSeq) || exact.asOfSeq < -1
     || !Array.isArray(entries) || entries.some(entry => typeof entry?.owned !== 'boolean')) {
-    throw new Error('无法确认工作树归属，请在电脑端核对后归档。')
+    throw Object.assign(new Error('无法确认工作树归属，请在电脑端核对后归档。'), { code: 'adapter/worktree-projection-unavailable' })
   }
   if (entries.some(entry => entry.owned)) {
     throw Object.assign(new Error('此会话创建过 Git 工作树，归档可能清理检出目录。请在电脑端确认后归档。'), {
@@ -70,6 +101,32 @@ export async function archiveMobileSession(ctx: HostContext, gateway: Row, reque
     })
   }
   request.signal?.throwIfAborted()
+}
+
+const archiveRequest = new AsyncLocalStorage<symbol>()
+type ActivityContext = HostContext & {
+  on(name: 'workspace/session-activity', listener: (input: { sessionId: string }, next: () => Promise<unknown>) => Promise<unknown>, prepend: boolean): () => void
+}
+
+export async function archiveMobileSession(ctx: HostContext, gateway: Row, request: Row) {
+  if (typeof (ctx.get('worktrees') as Row | undefined)?.cleanupOf !== 'function') return gateway.invoke(request)
+  if (request.method === 'archiveAllSessions') {
+    // The registry determines the members inside its serialized operation. A
+    // directory read before invoke could miss a member queued by another peer.
+    const scope = ctx as ActivityContext
+    if (typeof scope.on !== 'function') throw Object.assign(new Error('无法确认工作树归属，请在电脑端核对后归档。'), { code: 'adapter/worktree-projection-unavailable' })
+    const token = Symbol()
+    const dispose = scope.on('workspace/session-activity', async ({ sessionId }, next) => {
+      if (archiveRequest.getStore() === token) await checkArchiveWorktree(ctx, gateway, request, sessionId)
+      return next()
+    }, true)
+    try {
+      return await archiveRequest.run(token, () => gateway.invoke(request))
+    } finally {
+      dispose()
+    }
+  }
+  await checkArchiveWorktree(ctx, gateway, request, request.args?.request?.sessionId)
   // The released phone archives idle sessions. Do not let a forced archive
   // stop an in-flight checkout after the ownership snapshot was read.
   if (request.args.request.stopActivity === true) {

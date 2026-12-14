@@ -19,7 +19,7 @@ function fixture(kind='subagent'){
  const plugins=Object.keys(values).map(ns=>({entryId:ns,patchId:ns,moduleName:'@deepseek-ai/dsh-'+ns,enabled:true,fiberPhase:'active'}))
  const companions={subagent:'subagent','web-search':'web-search','agent-loop':'agent-loop',shell:'shell'}
  if(companions[kind])plugins.push({entryId:'companion',moduleName:'@deepseek-ai/dsh-client-ui-settings-'+companions[kind],enabled:true,fiberPhase:'active'})
- const bundleNames={translation:'@deepseek-ai/dsh-experimental-cot-translation-bundle',speech:'@deepseek-ai/dsh-experimental-voice-input-bundle',cua:'@deepseek-ai/dsh-cua-bundle'}
+ const bundleNames={'read-aloud':'@deepseek-ai/dsh-read-aloud-bundle',translation:'@deepseek-ai/dsh-experimental-cot-translation-bundle',speech:'@deepseek-ai/dsh-experimental-voice-input-bundle',cua:'@deepseek-ai/dsh-cua-bundle'}
  const bundles=bundleNames[kind]?[{name:bundleNames[kind],enabled:true,official:true,installed:true,rows:plugins.map(p=>({entryId:p.entryId})),overrides:[]}]:[]
  const manager={listPlugins:()=>plugins,listBundles:()=>bundles,setPluginEnabled(){},setBundleEnabled(){}}
  let hook
@@ -49,7 +49,59 @@ test('translation uses live eligibility and native language validation',async()=
 test('disabled official bundles have no fabricated page or live service actions',async()=>{for(const kind of ['translation','speech','cua']){const f=fixture(kind);f.bundles[0].enabled=false;assert.equal((await f.call('detail')).presentation.saveMode,'none');await assert.rejects(f.call('official-action',{operation:'speech-configure',patch:{language:'zh'}}))}})
 test('speech uses native immediate operations and exact supplied download candidates',async()=>{const f=fixture('speech');let s=(await f.call('detail')).presentation.speech;await f.call('official-action',{operation:'speech-configure',expectedRevision:s.revision,patch:{language:'zh'}});s=(await f.call('detail')).presentation.speech;await f.call('official-action',{operation:'speech-prepare',expectedRevision:s.revision,providerId:'local',downloadSource:'https://models.invalid'});assert.deepEqual(f.calls[1],['prepare','local',{downloadSource:'https://models.invalid'}]);await assert.rejects(f.call('official-action',{operation:'speech-prepare',expectedRevision:s.revision,providerId:'local',downloadSource:'https://evil.invalid'}),{code:'invalid_settings'});await assert.rejects(f.call('official-action',{operation:'speech-cancel',expectedRevision:s.revision,providerId:'cloud'}),{code:'operation_unavailable'})})
 test('speech stale selection and unknown device fields fail closed; no microphone reconfiguration',async()=>{const f=fixture('speech'),s=(await f.call('detail')).presentation.speech;await assert.rejects(f.call('official-action',{operation:'speech-configure',expectedRevision:s.revision,patch:{deviceId:'microphone'}}),{code:'invalid_settings'});f.speech.selection.language='zh';await assert.rejects(f.call('official-action',{operation:'speech-configure',expectedRevision:s.revision,patch:{language:'auto'}}),{code:'settings_conflict'});assert.equal(f.calls.length,0)})
+test('modern speech exposes native selection mode, filtered progress and unavailable reason; settings follow registered providers',async()=>{
+  const f=fixture('speech')
+  const control=(s,patch)=>f.call('official-action',{operation:'speech-configure',expectedRevision:s.revision,patch})
+  const legacy=(await f.call('detail')).presentation.speech
+  await assert.rejects(control(legacy,{providerId:'auto'}),{code:'invalid_settings'})
+  f.speech.selection.mode='explicit'
+  f.speech.providers[0].preparation.steps=[{kind:'check',status:'complete',path:'private'},{kind:'model',status:'running'}]
+  f.speech.providers[1].preparation={phase:'unavailable',reason:'sign-in-required',token:'private'}
+  const state=(await f.call('detail')).presentation.speech
+  assert.equal(state.selection.mode,'explicit')
+  assert.deepEqual(state.providers[0].preparation.steps,[{kind:'check',status:'complete'},{kind:'model',status:'running'}])
+  assert.deepEqual(state.providers[1].preparation,{phase:'failed',unavailable:true})
+  assert(!JSON.stringify(state).includes('private'))
+  await control(state,{language:'en'})
+  assert.deepEqual(f.calls.at(-1),['configure',{language:'en'}])
+  const updated=(await f.call('detail')).presentation.speech
+  await control(updated,{providerId:'auto'})
+  assert.deepEqual(f.calls.at(-1),['configure',{providerId:'auto'}])
+  const latest=(await f.call('detail')).presentation.speech
+  await assert.rejects(f.call('official-action',{operation:'speech-prepare',expectedRevision:latest.revision,providerId:'cloud'}),{code:'operation_unavailable'})
+})
 test('CUA only allows native one-way explicit settings and currently listed application identities',async()=>{const f=fixture('cua');let c=(await f.call('detail')).presentation.cua;assert(!JSON.stringify(c).includes('PRIVATE_PATH'));await f.call('official-action',{operation:'cua-default-preset',confirm:true,expectedRevision:c.revision,presetRevision:1});assert.equal(f.values['agent-preset-registry'].selectedDefault,'ptc');c=(await f.call('detail')).presentation.cua;await f.call('official-action',{operation:'cua-persistent',confirm:true,expectedRevision:c.revision});await f.call('official-action',{operation:'cua-revoke',confirm:true,expectedRevision:c.revision,applicationId:'allowed'});await f.call('official-action',{operation:'cua-retry-approval',confirm:true,expectedRevision:c.revision,applicationId:'blocked'});await assert.rejects(f.call('official-action',{operation:'cua-revoke',confirm:true,expectedRevision:c.revision,applicationId:'unknown'}));await assert.rejects(f.call('official-action',{operation:'requestPermission',confirm:true,expectedRevision:c.revision}));assert.deepEqual(f.calls.map(c=>c[0]),['mutate','persistent','revoke','retry'])})
 test('CUA requires explicit confirmation, writable preset and exact revision',async()=>{const f=fixture('cua'),c=(await f.call('detail')).presentation.cua;for(const input of [{},{confirm:true,expectedRevision:'old'},{confirm:true,expectedRevision:c.revision,presetRevision:0}])await assert.rejects(f.call('official-action',{operation:'cua-default-preset',...input}));assert.equal(f.calls.length,0)})
 test('new page endpoint cannot access another namespace or self connection carrier',async()=>{const f=fixture(),r=await f.call('write-page',{sections:[change('web',[set('searchProvider','hijack')])]});assert.equal(r.application,'failed');assert.equal(f.calls.length,0)})
 test('legacy write-config cannot enable an empty model policy; existing routes and disable remain compatible',async()=>{const f=fixture();f.values['subagent-model-selection-settings'].allowedModels=[];await assert.rejects(f.call('write-config',{ns:'subagent-model-selection-settings',expectedRevision:1,ops:[set('enabled',true)]}),{code:'invalid_settings'});assert.equal(f.calls.length,0);f.values['subagent-model-selection-settings'].allowedModels=[{provider:'old',model:'saved'}];await f.call('write-config',{ns:'subagent-model-selection-settings',expectedRevision:1,ops:[set('enabled',true)]});await f.call('write-config',{ns:'subagent-model-selection-settings',expectedRevision:2,ops:[set('enabled',false)]});assert.deepEqual(f.values['subagent-model-selection-settings'].allowedModels,[{provider:'old',model:'saved'}])})
+
+test('read-aloud uses the same node voice for current status and later readings', async () => {
+  const f = fixture('read-aloud'), writes = []
+  let voice = 'stella'
+  f.services.readAloud = {
+    async *follow() { yield {state:'ready', synthesis:{voice,voices:['stella','tide','future']}} },
+    async configure(selection) { writes.push(selection); voice = selection.voice },
+  }
+  const detail = async () => (await f.call('detail')).presentation.readAloud
+  const before = await detail()
+  assert.deepEqual(before.voices, ['stella','tide','future'])
+  const change = (v, revision) => f.call('official-action',{operation:'read-aloud-voice',voice:v,expectedRevision:revision})
+  await assert.rejects(change('invalid',before.revision))
+  assert.equal((await change('stella',before.revision)).changed,false)
+  await change('future',before.revision)
+  assert.equal((await detail()).voice,'future')
+  await assert.rejects(change('tide',before.revision))
+  assert.deepEqual(writes,[{voice:'future'}])
+  f.bundles[0].enabled=false
+  assert.equal((await f.call('detail')).presentation.readAloud,undefined)
+  await assert.rejects(change('tide',before.revision))
+})
+
+test('installed deployment model catalog supplies plugin selection on newer hosts',async()=>{
+  const f=fixture()
+  f.services.modelController={catalog:f.services.sessionController.modelCatalog}
+  f.services.sessionController.modelCatalog=()=>{assert.fail('legacy catalog called')}
+  const models=(await f.call('detail')).presentation.models
+  assert.equal(models.status,'ready')
+  assert(models.candidates.some(row=>row.provider==='provider' && row.model==='model' && row.available))
+})

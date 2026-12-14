@@ -71,7 +71,7 @@ export function recallQueryParts(queries: string[]): string[] {
 
 /** Native helpers are injected for isolated tests, supplied by the installed
  * host in production, never copied from a private DSH implementation. */
-export function installChatMemory(ctx: Row, native: { extractSessionEventText(event: any): string; compileSessionTextFilter(text: string): RegExp }) {
+export function installChatMemory(ctx: Row, native: { extractSessionEventText(event: any): string; compileSessionTextFilter(text: string): RegExp }, registry?: Row) {
   // Native text extraction also indexes tool-call names/arguments. This
   // capability deliberately narrows that public projection to visible text
   // blocks, so earlier search queries are not mistaken for recovered facts.
@@ -81,6 +81,8 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
     return native.extractSessionEventText({ ...event, data: event.type === 'assistant/message'
       ? { ...event.data, message: { ...value, content } } : { ...value, content } })
   }
+  const openTurn = (session: Row) => (typeof ctx.agents.turnBoundaryOf === 'function'
+    ? ctx.agents.turnBoundaryOf(session) : ctx.sessionProjections.stateOf(session, 'turnBoundary'))?.openTurnStartSeq
   const budgets = new WeakMap<object, { turn: number; calls: number; busy: boolean }>()
   const evidence = new WeakMap<object, { turn: number; text: string }>()
   const claimed = new WeakMap<object, { turn: number; inputs: Row[] }>()
@@ -98,7 +100,7 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
     const agent = exec.agent, session = agent?.session
     if (!agent || ctx.agents.get(agent.id) !== agent || session?.id !== agent.id || session.header.id !== agent.id || ctx.sessions.get(agent.id) !== session)
       throw fail('CHAT_HISTORY_SCOPE', 'History recall is available only for the current live imported Chat conversation.')
-    const turn = ctx.sessionProjections.stateOf(session, 'turnBoundary')?.openTurnStartSeq
+    const turn = openTurn(session)
     if (!Number.isSafeInteger(turn) || turn < 0) throw fail('CHAT_HISTORY_SCOPE', 'History recall requires an active native turn.')
     return { agent, session, turn, cap: turn - 1 }
   }
@@ -125,9 +127,9 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
     // Current hosts own model tool declarations outside the presentation
     // waterfall. Native step admission controls visibility AND execution;
     // older hosts ignore this second argument and retain the filter below.
-    tools.push(definition); ctx.tools.register(definition, {
-      when: ({ agent, signal }: Row) => importedSession(ctx, agent, signal),
-    })
+    tools.push(definition)
+    if (registry) ctx.effect(() => registry.register(definition), 'chat-memory.' + name)
+    else ctx.tools.register(definition, { when: ({ agent, signal }: Row) => importedSession(ctx, agent, signal) })
   }
   tool(MEMORY_TOOLS[0], 'Find earlier visible text in THIS imported conversation, including history hidden by summaries. Literal keyword search, newest first. Optional alternatives adds up to 3 synonyms/translations (OR match in ONE pass). If literal queries have no hits, returns clearly labeled broad word/character candidates: these are clues, NOT confirmed answers. Read relevant originals and nearby confirmations. No other sessions. Optional before_seq pages older results.',
     object({ query: { type: 'string', minLength: 1, maxLength: 120 }, alternatives: { type: 'array', description: 'Zero to THREE additional literal queries, not four. Do not repeat query.', maxItems: 3, items: { type: 'string', minLength: 1, maxLength: 120 } }, before_seq: integer }, ['query']), async (args, { events, cap }, signal) => {
@@ -220,13 +222,13 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
   const variable = 'harness_chat_history_evidence'
   const currentEvidence = ({ agent }: Row) => {
       const item = agent && evidence.get(agent)
-      return item && ctx.agents.get(agent.id) === agent && ctx.sessionProjections.stateOf(agent.session, 'turnBoundary')?.openTurnStartSeq === item.turn ? item.text : ''
+      return item && ctx.agents.get(agent.id) === agent && openTurn(agent.session) === item.turn ? item.text : ''
   }
   ctx.systemPrompt.variable(variable, currentEvidence)
   ctx.systemPrompt.context({ name: 'chat-history-evidence', order: 180, text: `{{${variable}}}` })
   ctx.on('agent/inbox/claimed', ({ agent, message: input }: Row) => {
     if (input.source?.kind !== 'user' || ctx.agents.get(agent.id) !== agent) return
-    const turn = ctx.sessionProjections.stateOf(agent.session, 'turnBoundary')?.openTurnStartSeq
+    const turn = openTurn(agent.session)
     if (!Number.isSafeInteger(turn) || turn < 0) { claimed.delete(agent); evidence.delete(agent); return }
     const prior = claimed.get(agent)
     if (evidence.get(agent)?.turn !== turn) evidence.delete(agent)
@@ -282,7 +284,7 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
       signal.throwIfAborted()
       // A failed optional read must not break ordinary continuation or claim
       // that the archive was searched successfully. Tools may retry explicitly.
-      if (ctx.agents.get(agent.id) === agent && ctx.sessionProjections.stateOf(agent.session, 'turnBoundary')?.openTurnStartSeq === state.turn)
+      if (ctx.agents.get(agent.id) === agent && openTurn(agent.session) === state.turn)
         evidence.set(agent, { turn: state.turn, text: 'Current-conversation archive lookup unavailable. No evidence was verified. Use chat_history_search/read if needed; do not invent a past fact or claim successful recall.' })
     } finally { observation?.[Symbol.dispose]() }
   }
@@ -290,14 +292,14 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
   // execute() separately enforces identity even if called outside the model.
   ctx.on('system-prompt/assemble', async (_: Row, context: Row, next: () => Promise<Row>) => {
     const agent = context.agent
-    const turn = agent && ctx.sessionProjections.stateOf(agent.session, 'turnBoundary')?.openTurnStartSeq
+    const turn = agent && openTurn(agent.session)
     const claim = agent && claimed.get(agent)
     // Consume only the entry snapshot. A slow older assembly must never consume
     // a newer turn's claim, even if its next() resolves after that claim arrives.
     if (claim) claimed.delete(agent)
     const assembly = await next()
     if (await importedSession(ctx, agent, context.signal)) {
-      if (ctx.sessionProjections.stateOf(agent.session, 'turnBoundary')?.openTurnStartSeq !== turn)
+      if (openTurn(agent.session) !== turn)
         return { ...assembly, variables: { ...assembly.variables, [variable]: '' } }
       if (context.signal && claim?.turn === turn && claim.inputs.length) await lookup(agent, context.signal, claim.inputs, turn)
       return { ...assembly, variables: { ...assembly.variables, [variable]: currentEvidence(context) } }
@@ -313,6 +315,32 @@ export function installChatMemory(ctx: Row, native: { extractSessionEventText(ev
 export async function apply(ctx: Row) {
   const name = '@deepseek-ai/' + 'dsh-session-query'
   const native = await import(name)
-  installChatMemory(ctx, native as Parameters<typeof installChatMemory>[1])
+  if (typeof ctx.tools.setRoot !== 'function') {
+    installChatMemory(ctx, native as Parameters<typeof installChatMemory>[1])
+    return
+  }
+  const pipeline = '@deepseek-ai/dsh-tools/pipeline', scopeSdk = '@deepseek-ai/dsh-scope'
+  const [{ AgentToolRegistry }, { scopeOf, scopeChainOf }] = await Promise.all([import(pipeline), import(scopeSdk)])
+  const registry = new AgentToolRegistry()
+  installChatMemory(ctx, native as Parameters<typeof installChatMemory>[1], registry)
+  ctx.tools.include(registry)
+  const preset = scopeOf(ctx)
+  const lifetime = new AbortController(), checks = new WeakMap<object, object>()
+  ctx.effect(() => () => lifetime.abort(), 'chat-memory.availability')
+  async function sync(agent: Row) {
+    const check = {}
+    checks.set(agent, check)
+    const belongs = () => !preset || scopeChainOf(agent).includes(preset)
+    const enabled = belongs() && await importedSession(ctx, agent, lifetime.signal).catch(() => false)
+    if (!lifetime.signal.aborted && checks.get(agent) === check && ctx.agents.get(agent.id) === agent)
+      registry.set(agent, enabled && belongs() ? MEMORY_TOOLS : [])
+  }
+  ctx.on('agent/created', ({ agent }: Row) => sync(agent))
+  ctx.on('session/event', (session: Row, event: Row) => {
+    if (event.type !== 'agent-preset/selected' && event.type !== 'harness-remote/history-import/source') return
+    const agent = ctx.agents.get(session.id)
+    if (agent) return sync(agent)
+  })
+  for (const agent of ctx.agents.list()) await sync(agent)
 }
 export const inject = ['tools', 'systemPrompt', 'agents', 'sessionProjections', 'sessions', 'sessionQuery']

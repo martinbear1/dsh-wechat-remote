@@ -447,6 +447,9 @@ export class DshTunnelAgent {
     const detach = this.compatibilityApi!.connectEvents(path, {
       get readyState() { return tunnel.streams.get(streamId) === stream && !tunnel.closed ? 1 : 3 },
       get bufferedAmount() { return tunnel.pendingSendBytes },
+      sendBinary(message) {
+        if (accepted) tunnel.sendWebSocketMessage(streamId, stream, message, true)
+      },
       send(message) {
         if (tunnel.streams.get(streamId) === stream && !tunnel.closed) {
           if (!accepted) openingMessages.push(message)

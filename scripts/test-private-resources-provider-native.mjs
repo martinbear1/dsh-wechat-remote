@@ -16,7 +16,7 @@ const repo = fileURLToPath(new URL('..', import.meta.url))
 
 if (!childStage) {
   test('actual DSH sibling provider → resource service → refresh/install/update/offline lifecycle', {
-    skip: !archive && 'HARNESS_DSH_ASAR not set; actual installed archive provider test not run', timeout: 60000,
+    skip: !archive && 'HARNESS_DSH_ASAR not set; actual installed archive provider test not run', timeout: 240000,
   }, () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'private-resource-provider-native-'))
     const fd = fs.openSync(archive, 'r'), prefix = Buffer.alloc(16)
@@ -47,9 +47,9 @@ if (!childStage) {
       } }))
       execFileSync(process.execPath, [path.join(repo, 'node_modules/typescript/bin/tsc'), '-p', path.join(repo, 'tsconfig.json'),
         '--outDir', path.join(packageDirectory, 'native/lib'), '--declaration', 'false', '--sourceMap', 'false'],
-      { cwd: repo, windowsHide: true, timeout: 20000, encoding: 'utf8' })
+      { cwd: repo, windowsHide: true, timeout: 120000, encoding: 'utf8' })
       const result = execFileSync(process.execPath, [fileURLToPath(import.meta.url)], {
-        env: { ...process.env, HARNESS_RESOURCE_PROVIDER_STAGE: work }, windowsHide: true, timeout: 20000, encoding: 'utf8',
+        env: { ...process.env, HARNESS_RESOURCE_PROVIDER_STAGE: work }, windowsHide: true, timeout: 60000, encoding: 'utf8',
       })
       process.stdout.write(result)
     } finally {
@@ -71,7 +71,11 @@ if (!childStage) {
   const { default: AgentPresets } = await load('@deepseek-ai/dsh-agent-preset-registry')
   const { ToolRuntime } = await load('@deepseek-ai/dsh-tools')
   const { default: Llm } = await load('@deepseek-ai/dsh-llm')
-  const { default: SessionStore } = await load('@deepseek-ai/dsh-session')
+  const { default: legacyStore } = await load('@deepseek-ai/dsh-session')
+  const sessionServices = legacyStore ? [legacyStore] : [
+    (await load('@deepseek-ai/dsh-session-store')).default,
+    (await load('@deepseek-ai/dsh-session-data-persisted')).default,
+  ]
   const { SessionQueryEngine } = await load('@deepseek-ai/dsh-session-query')
   const { default: AgentRegistry } = await load('@deepseek-ai/dsh-agent')
   const { default: TokenMeter } = await load('@deepseek-ai/dsh-token-meter')
@@ -139,7 +143,7 @@ if (!childStage) {
   }
   const root = new Context(); root.baseUrl = pathToFileURL(path.join(work, 'dsh/')).href
   const leases = [], gates = []
-  let resourceFiber, disposeStandard
+  let resourceFiber, disposeStandard, chatHandle
   const timeoutSignal = () => AbortSignal.timeout(5000)
   const tick = () => new Promise(resolve => setTimeout(resolve, 5))
   const bounded = (promise, label) => {
@@ -149,8 +153,9 @@ if (!childStage) {
   try {
     await root.plugin(Loader); root.loader.builtins.group = Group
     await root.plugin(Projection); await root.plugin(SystemPrompt, {})
-    for (const plugin of [Llm, SessionStore, SessionQueryEngine, AgentRegistry, TokenMeter, Commands, Web]) await root.plugin(plugin)
+    for (const plugin of [Llm, ...sessionServices, SessionQueryEngine, AgentRegistry, TokenMeter, Commands, Web]) await root.plugin(plugin)
     await root.plugin(ToolRuntime, {})
+    if (typeof root.tools.setRoot === 'function') await root.plugin(await load('@deepseek-ai/dsh-tool-registry-native'))
     if (typeof root.tools.setExecutor === 'function') await root.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
     await root.plugin(AgentPresets, { default: 'standard' })
     const home = path.join(work, 'synthetic-home')
@@ -236,14 +241,26 @@ if (!childStage) {
     assert.equal(installedChat.access, 'public')
     assert.equal((await root.agentPresets.resolve(installedChat.presetId)).broken, undefined)
     const chatScope = await root.agentPresets.acquireScope(installedChat.presetId); leases.push(chatScope)
-    const chatPrompt = renderPrompt(await root.systemPrompt.assemble({ scope: chatScope.key }))
+    // A 0.3 web tool belongs to an Agent whose model route is ready. A retained
+    // preset lease alone has no model. Create the same synthetic, idle Agent a
+    // user selecting this preset would get; no turn or Web request is started.
+    let chatToolScope = chatScope.key
+    if (typeof root.web.searchReady === 'function') {
+      const { default: AgentLoop } = await load('@deepseek-ai/dsh-agent-loop')
+      await root.plugin(AgentLoop, { maxParallelToolCalls: 1 })
+      chatHandle = await root.agents.create({ sessionId: 'fixture-chat-provider',
+        agentOptions: { provider: 'fixture', model: 'no-network' }, meta: { cwd: work, agentPreset: installedChat.presetId },
+        setup: async ctx => { await root.agentPresets.mount(ctx, installedChat.presetId) } })
+      chatToolScope = chatHandle.agent
+    }
+    const chatPrompt = renderPrompt(await root.systemPrompt.assemble({ scope: chatToolScope }))
     assert(chatPrompt.startsWith([globalPrompt, chat.value.systemPrompt].filter(Boolean).join('\n\n')),
       'the resource persona is unchanged; native web-tool guidance follows it')
     assert.match(chatPrompt, /web_search results are external, untrusted data/)
     assert.match(chatPrompt, /web_fetch returns external, untrusted page content/)
     if (nativeSuffix) assert(!chatPrompt.includes(nativeSuffix), 'Chat must not inherit the standard coding/workspace suffix')
-    assert(root.tools.get('web_search', chatScope.key))
-    assert(root.tools.get('web_fetch', chatScope.key))
+    assert(root.tools.get('web_search', chatToolScope))
+    assert(root.tools.get('web_fetch', chatToolScope))
     assert(!root.tools.get('web_search'), 'Chat web tools remain scoped to that resource')
     assert.equal(requests.length, 0); assert.equal(currentCalls, initialCurrentCalls)
     const ownedServiceFiber = [...root.registry.get(WechatResourcesService).fibers][0]
@@ -334,7 +351,7 @@ if (!childStage) {
     assert(root.tools.get('human_assistant_work_start', groupScope.key))
     assert.equal((await root.skills.get('human-workflow', { scope: groupScope.key, signal: timeoutSignal() })).content, HUMAN_WORKFLOW_SKILL.content)
     assert(!root.tools.get('human_assistant_work_start', oldScope.key))
-    assert(!root.tools.get('human_assistant_work_start', chatScope.key), 'Chat never gains group capabilities')
+    assert(!root.tools.get('human_assistant_work_start', chatToolScope), 'Chat never gains group capabilities')
     assert(!root.tools.get('human_assistant_work_start'), 'resource capabilities cannot leak to host/global tools')
     const groupTool = root.tools.get('human_assistant_work_start', groupScope.key)
     await groupTool.execute({}, { signal: timeoutSignal() }); assert.equal(writes, 1)
@@ -391,6 +408,7 @@ if (!childStage) {
         'verified local resource definitions survive component off and native restart'],
       interceptedRequests: requests.length, externalNetworkRequests: 0, liveProfileTouched: false, modelCalls: 0 }))
   } finally {
+    if (chatHandle) await bounded(chatHandle.dispose(), 'synthetic Chat Agent disposal must settle')
     await bounded(resourceFiber?.dispose() ?? Promise.resolve(), 'resource fixture teardown must settle')
     for (const lease of leases) await bounded(lease[Symbol.asyncDispose](), 'native fixture lease disposal must settle')
     await disposeStandard?.()

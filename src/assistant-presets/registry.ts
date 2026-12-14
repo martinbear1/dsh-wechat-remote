@@ -3,7 +3,7 @@ import { copy, exact, fail, identifier, row, StateQueue, version, type WorkflowD
 import { assistantDefinition, definitionDigest, type AssistantDefinition } from './definition.js'
 import { assistantTemplates } from './catalog.js'
 import type { NativeAssistantAdapter, NativeAssistantPreview, NativeAssistantInstallation, ResourceAssistantDefinition, ResourceAssistantStatus } from './types.js'
-import { validateNativeAssistantPreview } from './native-adapter.js'
+import { validateNativeAssistantPreview } from './native-preset.js'
 import { builtinAssistant, builtinAssistants, type BuiltinAssistantStatus } from './builtins.js'
 
 export interface AssistantRef { id: string; version: number; digest: string }

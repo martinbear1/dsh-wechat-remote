@@ -64,7 +64,13 @@ if (process.argv.includes('--native-dispose-probe')) {
     // This fixture never mounts an Agent. New registry compositions explicitly
     // require its provider, even when all native Agent roots are empty.
     ctx.provide('agents', { roots: () => [], get: () => undefined })
-    await ctx.plugin(Loader); await ctx.plugin(Projection); await ctx.plugin(AgentPresets, { default: 'standard' })
+    await ctx.plugin(Loader)
+    if (Projection.inject?.includes('sessionData')) {
+      await ctx.plugin((await load('@deepseek-ai/dsh-session-store')).default)
+      await ctx.plugin((await load('@deepseek-ai/dsh-session-data-persisted')).default)
+    }
+    await ctx.plugin(Projection)
+    await ctx.plugin(AgentPresets, { default: 'standard' })
     const home = path.join(work, 'synthetic-home')
     ctx.provide('profileContext', { name: 'fixture', home, dir: path.join(home, 'profile'), installAnchor: path.join(work, 'dsh/node_modules/@deepseek-ai/dsh/package.json') })
     ctx.provide('typertGateway', {})

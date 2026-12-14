@@ -65,14 +65,19 @@ async function digestEvents(events: Native[], signal?: AbortSignal): Promise<str
 }
 const row = (value: unknown): value is Native => !!value && typeof value === 'object' && !Array.isArray(value)
 const moduleName = (name: string): string => `@deepseek-ai/dsh-${name}`
-async function nativeModules(): Promise<{ session: Native; catalog: Native }> {
+async function nativeModules() {
   try {
     const [session, catalogModule] = await Promise.all([import(moduleName('session')), import(moduleName('session-format-catalog'))])
     const catalog = catalogModule.sessionFormatCatalog
     if (session.SESSION_FORMAT_VERSION !== 4 || catalog?.currentVersion !== 4
-      || typeof session.Session?.create !== 'function' || typeof catalog.createRestore !== 'function'
+      || typeof catalog.createRestore !== 'function'
       || typeof catalog.encodeCurrentHeader !== 'function' || typeof catalog.encodeCurrentEvent !== 'function') fail('native-unavailable')
-    return { session, catalog }
+    // Alpha 4 moved surface replay validation into the store's public portable validator.
+    const validate: (header: Native, seed: Native[]) => void = typeof session.Session?.create === 'function'
+      ? (header, seed) => { session.Session.create(header.id, seed, header) }
+      : (await import(moduleName('session-store'))).validateSessionLog
+    if (typeof validate !== 'function') fail('native-unavailable')
+    return { validate, catalog }
   } catch { return fail('native-unavailable') }
 }
 function services(ctx: ImportHost): Native {
@@ -263,11 +268,10 @@ export async function buildNativeImportSeedScheduled(request: NativeImportReques
   } while (!step.done)
   return step.value
 }
-async function validateArchive(modules: { session: Native; catalog: Native }, sessionId: string, seed: Native[], header: Native): Promise<void> {
-  // Session.create alone is insufficient: the cold persistence reader also
-  // checks protected-head and lifecycle relationships. Run BOTH before create.
+async function validateArchive(modules: Awaited<ReturnType<typeof nativeModules>>, seed: Native[], header: Native): Promise<void> {
+  // Check both live surface transitions and the strict cold persistence format before create.
   await yieldImportWork()
-  modules.session.Session.create(sessionId, seed, header)
+  modules.validate(header, seed)
   await yieldImportWork()
   const restore = modules.catalog.createRestore(modules.catalog.encodeCurrentHeader(header, 0), { recovery: 'strict', validation: 'current' })
   let deadline = performance.now() + WORK_SLICE_MS
@@ -326,7 +330,7 @@ async function prepareNativeImport(ctx: ImportHost, request: NativeImportRequest
     || request.presetId !== undefined && resolved.id !== request.presetId)) fail('preset-unavailable')
   const preset = resolved?.id
   const meta = { cwd: workspace.path, ...(preset === undefined ? {} : { agentPreset: preset }) }
-  await validateArchive(modules, request.sessionId, seed, { version: 4, id: request.sessionId, createdAt: Date.now(), isSeeded: false, delegationDepth: 0, ...meta })
+  await validateArchive(modules, seed, { version: 4, id: request.sessionId, createdAt: Date.now(), isSeeded: false, delegationDepth: 0, ...meta })
   if (request.archivePath) {
     const attachments = ctx.get('attachments'), mapped = structuredClone(request.conversation)
     // One immutable archive entry may be referenced repeatedly, including with
@@ -372,7 +376,7 @@ async function prepareNativeImport(ctx: ImportHost, request: NativeImportRequest
     }
     if (stored) {
       seed = await buildNativeImportSeedScheduled({ ...request, conversation: mapped }, signal)
-      await validateArchive(modules, request.sessionId, seed, { version: 4, id: request.sessionId, createdAt: Date.now(), isSeeded: false, delegationDepth: 0, ...meta })
+      await validateArchive(modules, seed, { version: 4, id: request.sessionId, createdAt: Date.now(), isSeeded: false, delegationDepth: 0, ...meta })
     }
   }
   signal?.throwIfAborted()
@@ -413,7 +417,7 @@ export async function commitNativeImport(ctx: ImportHost, request: NativeImportR
       const stored = await read.read(0, seed.length, signal ? { signal } : undefined)
       if (read.header.id !== request.sessionId || read.header.cwd !== workspace.path
         || await digestEvents(stored.events, signal) !== await digestEvents(seed, signal)) fail('uncertain')
-      await validateArchive(modules, request.sessionId, stored.events, read.header)
+      await validateArchive(modules, stored.events, read.header)
     } finally { await read.close() }
     signal?.throwIfAborted()
     if (native.workspaceRegistry.get(request.workspaceId) !== workspace) fail('uncertain')

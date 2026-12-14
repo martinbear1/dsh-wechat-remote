@@ -164,6 +164,26 @@ test('native navigation resolves enabled actual wrapper or core, never guessing 
   }
 })
 
+test('shortcut reads only its two possible owners on 0.3 and uses the old arity only for local argument-count rejection', async () => {
+  for (const mode of ['new', 'old', 'refused', 'offline']) {
+    const calls = [], opened = []
+    const manager = { async listBundles(...args) {
+      calls.push(JSON.parse(JSON.stringify(args)))
+      if (mode === 'old' && args.length) throw Error('client api: pluginManager/listBundles expected 0 argument(s), got 1')
+      if (mode === 'refused') return { ok: false, error: { code: 'gateway/interactions-forbidden' } }
+      if (mode === 'offline') throw Error('connection unavailable')
+      return { ok: true, value: [{ name: 'dsh-wechat-remote', enabled: true }] }
+    } }
+    const navigation = { openBundle: name => opened.push(name) }
+    const ok = await openPluginPage(key => key === 'pluginNavigation' ? navigation : manager)
+    const expected = [[{ names: ['dsh-wechat-remote', '@harness-remote/dsh-wechat-remote'] }]]
+    if (mode === 'old') expected.push([])
+    assert.deepEqual(calls, expected)
+    assert.equal(ok, ['new', 'old'].includes(mode))
+    assert.deepEqual(opened, ok ? ['dsh-wechat-remote'] : [])
+  }
+})
+
 test('navigation works through real Cordis sibling services without undeclared Remote property access', async () => {
   const ctx = new Context(), opened = []
   try {

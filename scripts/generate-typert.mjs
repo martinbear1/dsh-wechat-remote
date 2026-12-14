@@ -31,6 +31,9 @@ try {
   copyFileSync(path.join(root, 'package.json'), path.join(packageRoot, 'package.json'))
   const hostSources = [
     'index.ts',
+    'node-voice.ts',
+    'dsh-timeline-reports.ts',
+    'human-tools/availability.ts',
     'group-assistants-component.ts',
     'resource-library-component.ts',
     'private-resources/contract.ts',
@@ -139,6 +142,8 @@ try {
     'assistant-presets/registry.ts',
     'assistant-presets/types.ts',
     'assistant-presets/native-adapter.ts',
+    'assistant-presets/native-installation.ts',
+    'assistant-presets/native-preset.ts',
     'assistant-presets/business.ts',
     'assistant-presets/tools.ts',
     'assistant-presets/validation.ts',

@@ -1,16 +1,16 @@
 {
-  "version": "1.7.20",
+  "version": "1.7.21",
   "catalog": {
     "schemaVersion": 1,
-    "revision": "installer-1.7.20",
-    "issuedAt": 1795706496267,
-    "expiresAt": 1798125696267,
+    "revision": "installer-1.7.21",
+    "issuedAt": 1797242753429,
+    "expiresAt": 1799661953429,
     "releases": [
       {
-        "version": "1.7.20",
+        "version": "1.7.21",
         "channel": "stable",
         "dsh": [
-          "0.2.2-rc.1"
+          "0.3.0-rc.1"
         ],
         "platforms": [
           "windows"
@@ -19,16 +19,16 @@
           "x64"
         ],
         "asset": {
-          "url": "https://github.com/martinbear1/dsh-wechat-remote/releases/download/v1.7.20/harness-remote-dsh-wechat-remote-1.7.20.tgz",
-          "sha256": "f429a785151581f5469ec9b75cefbb28c97f51b8832751ca3a1384f271e879f5",
-          "bytes": 7854577
+          "url": "https://github.com/martinbear1/dsh-wechat-remote/releases/download/v1.7.21/harness-remote-dsh-wechat-remote-1.7.21.tgz",
+          "sha256": "c32ed7ea3d0a04c159c59963fa1265f110114b19e680f59e1c6a2065cafdbe10",
+          "bytes": 7869189
         },
         "targets": [
           {
             "platform": "windows",
             "arch": "x64",
             "dsh": [
-              "0.2.2-rc.1"
+              "0.3.0-rc.1"
             ]
           }
         ]

@@ -2,15 +2,24 @@
  * Agent.followup, scoped tools.guard, and native Session events. No synthetic
  * Session events, private driver calls, permission setters, or LLM calls here. */
 import * as NativeMessages from '@deepseek-ai/dsh-llm'
+import * as NativeSession from '@deepseek-ai/dsh-session'
 import { canonicalSubmission, sha256 } from './submission-crypto.js'
 import { fail, plain, revision, row, type WorkflowScope } from './data.js'
 import type { AutomationInspection, AutomationPolicy, AutomationRun, AutomationRunRequest, AutomationRunResult, NativeAutomationAdapter } from './automation-types.js'
 import { nativeSessionReadSupported, readNativeSession } from './session-read-native.js'
+import { isAuxiliarySession } from '../dsh-session-address.js'
 import { nativeAutomationToolsSupported, prepareAutomationTools } from './automation-tools-native.js'
 
 type Native = Record<string, any>
 interface Host { get(name: string): any; on(name: string, listener: (...args: any[]) => any, options?: unknown): () => void }
 const SOURCE = 'harness-remote-human-automation'
+// The official V3→V4 migration maps third-party wrappers to this exact kind.
+const CURRENT_SOURCE = `plugin:${SOURCE}` as const
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    [CURRENT_SOURCE]: { kind: typeof CURRENT_SOURCE }
+  }
+}
 interface Lease { agent: Native; messageId: string; turn?: number }
 interface AdmissionGate { leases: Set<Lease>; refs: number; dispose(): void }
 type ProducerId = string | undefined
@@ -18,7 +27,10 @@ interface PendingSources { length: number; ids: Map<number, ProducerId> }
 interface GateProjection { current?: number; producerIds: Set<ProducerId>; producerOverflow: boolean; producerEvidenceSeq: number; nextTurn: PendingSources; nextStep: PendingSources }
 interface GateSession extends GateProjection { seq: number; coveredSeq: number; attemptedSeq?: number }
 const gates = new WeakMap<object, AdmissionGate>()
-function ourMessage(value: unknown): boolean { return row(value) && row(value.source) && value.source.kind === 'plugin' && value.source.plugin === SOURCE }
+function ourMessage(value: unknown): boolean {
+  return row(value) && row(value.source) && (value.source.kind === CURRENT_SOURCE
+    || value.source.kind === 'plugin' && value.source.plugin === SOURCE)
+}
 function projection(): GateProjection {
   return { producerIds: new Set(), producerOverflow: false, producerEvidenceSeq: -1, nextTurn: { length: 0, ids: new Map() }, nextStep: { length: 0, ids: new Map() } }
 }
@@ -212,7 +224,7 @@ function eventSnapshot(session: Native): unknown {
 }
 function readEvents(session: Native): Native[] { return events(eventSnapshot(session)) }
 function generation(meta: Native, scope: WorkflowScope) {
-  if (meta.id !== scope.sessionId || !revision(meta.createdAt) || String(meta.createdAt) !== scope.sessionGeneration || meta.origin === 'subagent') throw fail('automation-generation-changed', '原生会话代次已变化或不是独立主人会话')
+  if (meta.id !== scope.sessionId || !revision(meta.createdAt) || String(meta.createdAt) !== scope.sessionGeneration || isAuxiliarySession(meta.origin)) throw fail('automation-generation-changed', '原生会话代次已变化或不是独立主人会话')
 }
 function boundary(log: Native[]): { current?: number; stopped: number; queued: boolean } {
   let current: number | undefined, stopped = 0
@@ -232,7 +244,7 @@ function settlement(log: Native[], run: AutomationRun): AutomationRunResult {
   let current: number | undefined, ownTurn = run.turn
   for (const event of log) {
     if (event.type === 'turn/start') current = event.data.turn
-    if (event.type === 'user/message' && event.data.id === run.messageId && event.data.source?.kind === 'plugin' && event.data.source.plugin === SOURCE) ownTurn = current
+    if (event.type === 'user/message' && event.data.id === run.messageId && ourMessage(event.data)) ownTurn = current
     if (event.type === 'turn/end') {
       if (ownTurn !== undefined && event.data.turn === ownTurn) {
         const reason = event.data.reason?.kind
@@ -327,7 +339,9 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
       archived: this.host.get('workspaceRegistry').archivedSessionIds.includes(scope.sessionId), busy: status.current !== undefined || status.queued || !!agent && agent.status !== 'idle', live: !!agent }
   }
   createMessage(run: AutomationRun, policy: AutomationPolicy) {
-    const message = NativeMessages.createUserMessage({ source: { kind: 'plugin', plugin: SOURCE }, content: [{ type: 'text', text:
+    const source = Number(NativeSession.SESSION_FORMAT_VERSION) >= 4
+      ? { kind: CURRENT_SOURCE } : { kind: 'plugin' as const, plugin: SOURCE }
+    const message = NativeMessages.createUserMessage({ source, content: [{ type: 'text', text:
       `这是主人明确批准的插件后台分析，不是主人新发送的聊天消息。自动任务 ${run.id}，策略版本 ${policy.policyVersion}。\n`
       + `仅处理当前任务引用 ${JSON.stringify(run.taskRef)} 的提交 ${run.submissionId} 版本 ${run.submissionVersion}。\n`
       + `主人批准的工作要求：\n${policy.config.instructions}\n`
@@ -363,23 +377,40 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
       if (inspection.busy || inspection.processor.fingerprint !== policy.processor.fingerprint) return { state: 'cancelled', reason: '原生会话配置或忙碌状态已变化；未调用模型' }
       const target = agent!, scopedTools = target.ctx.get('tools')
       if (typeof scopedTools?.guard !== 'function' || !request.tools.length || request.tools.some(t => !AUTOMATION_TOOLS.includes(t.name as any))) throw fail('automation-unsupported', '缺少精确工具门控')
-      const guard = (exec: Native) => !owned() || exec.agent !== target || signal.aborted || exec.parent !== undefined || !AUTOMATION_TOOLS.includes(exec.name)
+      const definitions = new Map<string, typeof request.tools[number]>()
+      const guard = (exec: Native) => !owned() || exec.agent !== target || signal.aborted || exec.parent !== undefined
+        || !definitions.has(exec.name) || exec.definition !== undefined && definitions.get(exec.name) !== exec.definition
         ? '此后台回合只允许读取当前提交并保存待审核结果' : undefined
       scopedDisposers.push(scopedTools.guard((exec: Native) => dispatched && (ownTurn === undefined || currentTurn === ownTurn) ? guard(exec) : undefined))
-      for (const tool of request.tools) scopedDisposers.push(scopedTools.register({ ...tool, async execute(args: unknown, exec: Native) {
-        const denied = guard(exec); if (denied) throw fail('automation-tool-denied', denied)
-        await claimed; await request.authorize(signal)
-        const stillAllowed = guard(exec); if (stillAllowed) throw fail('automation-tool-denied', stillAllowed)
-        const value = await tool.execute(args, { ...exec, signal: AbortSignal.any([exec.signal, signal]) } as any)
-        const after = guard(exec); if (after) throw fail('automation-tool-denied', after)
-        await request.authorize(signal)
-        const final = guard(exec); if (final) throw fail('automation-tool-denied', final)
-        if (tool.name === 'human_automation_save') outputSaved = true
-        return value
-      } }))
-      scopedDisposers.push(await prepareAutomationTools(target, request.tools.map(tool => tool.name),
+      for (const tool of request.tools) {
+        const definition = { ...tool, async execute(args: unknown, exec: Native) {
+          const denied = guard(exec); if (denied) throw fail('automation-tool-denied', denied)
+          await claimed; await request.authorize(signal)
+          const stillAllowed = guard(exec); if (stillAllowed) throw fail('automation-tool-denied', stillAllowed)
+          const value = await tool.execute(args, { ...exec, signal: AbortSignal.any([exec.signal, signal]) } as any)
+          const after = guard(exec); if (after) throw fail('automation-tool-denied', after)
+          await request.authorize(signal)
+          const final = guard(exec); if (final) throw fail('automation-tool-denied', final)
+          if (tool.name === 'human_automation_save') outputSaved = true
+          return value
+        } }
+        definitions.set(tool.name, definition)
+        scopedDisposers.push(scopedTools.register(definition))
+      }
+      scopedDisposers.push(await prepareAutomationTools(target, [...definitions.values()],
         { provider: policy.processor.provider, model: policy.processor.model,
           ...(policy.processor.reasoningEffort === undefined ? {} : { reasoningEffort: policy.processor.reasoningEffort }) }, signal))
+      // Reuse the immutable step that the host actually passes to the model.
+      // Check after user-message arbitration so a concurrent human turn stays usable.
+      const usesToolSteps = typeof scopedTools.setRoot === 'function'
+      let stepAdmitted = !usesToolSteps
+      if (usesToolSteps) {
+        scopedDisposers.push(target.ctx.on('system-prompt/assemble', async (_: Native, context: Native, next: () => Promise<Native>) => {
+          if (owned() && context.agent === target && context.toolStep?.agent === target)
+            stepAdmitted = [...definitions.values()].every(tool => context.toolStep.declares(tool))
+          return next()
+        }))
+      }
       disposers.push(target.ctx.on('agent/inbox/claimed', (payload: Native) => {
         if (payload.agent === target && payload.message?.id === run.messageId) { ownTurn = payload.turn; currentTurn = payload.turn; if (lease) lease.turn = payload.turn; claimed = request.claimed(payload.turn) }
       }))
@@ -401,6 +432,8 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
         if (payload.messages.some((m: Native) => m.source?.kind === 'user')) {
           preserveClaimedHumans(target, payload.messages); for (const listener of this.stops) listener(String(target.id)); abort(); return { kind: 'reject' }
         }
+        if (!stepAdmitted) { failure = true; abort(); return { kind: 'reject' } }
+        stepAdmitted = !usesToolSteps
         try { await claimed; await request.authorize(signal); signal.throwIfAborted(); return await next() }
         catch { failure = true; abort(); return { kind: 'reject' } }
       }))
@@ -431,7 +464,7 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
         }
       }, { global: true }))
       signal.addEventListener('abort', abort, { once: true }); disposers.push(() => signal.removeEventListener('abort', abort))
-      if (!row(request.message) || request.message.id !== run.messageId || !row(request.message.source) || request.message.source.kind !== 'plugin' || request.message.source.plugin !== SOURCE) throw fail('automation-message-invalid', '插件消息身份无效')
+      if (!row(request.message) || request.message.id !== run.messageId || !ourMessage(request.message)) throw fail('automation-message-invalid', '插件消息身份无效')
       await request.authorize(signal); signal.throwIfAborted()
       if (target.status !== 'idle' || target.inbox.hasPending) return { state: 'cancelled', reason: '会话刚有其他工作；未调用模型' }
       lease = { agent: target, messageId: run.messageId! }; gates.get(this.host)!.leases.add(lease)

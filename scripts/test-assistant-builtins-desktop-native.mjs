@@ -320,8 +320,8 @@ try {
       fs.copyFileSync(path.join(project, 'lib/group-assistants-component.js'), path.join(assetRoot, '../group-assistants-component.js'))
       const libRoot = path.dirname(assetRoot)
       if (kind === 'installer') fs.copyFileSync(path.join(project, 'package.json'), path.join(directory, 'native/package.json'))
-      for (const file of ['assistant-presets/native-adapter.js', 'assistant-presets/definition.js', 'assistant-presets/builtins.js',
-        'assistant-presets/builtin-definitions-v1.js', 'assistant-presets/interaction-guidance.js', 'human-workflow/data.js', 'human-workflow/dsh-skill.js',
+      for (const file of ['assistant-presets/native-adapter.js', 'assistant-presets/native-installation.js', 'assistant-presets/native-preset.js', 'assistant-presets/definition.js', 'assistant-presets/builtins.js',
+        'assistant-presets/builtin-definitions-v1.js', 'assistant-presets/interaction-guidance.js', 'human-tools/availability.js', 'human-workflow/data.js', 'human-workflow/dsh-skill.js',
         'private-resources/assistant-provider.js', 'private-resources/storage.js', 'private-resources/contract.js',
         'dsh-host-context.js', 'node-storage.js', 'secure-file.js']) {
         fs.mkdirSync(path.dirname(path.join(libRoot, file)), { recursive: true }); fs.copyFileSync(path.join(project, 'lib', file), path.join(libRoot, file))

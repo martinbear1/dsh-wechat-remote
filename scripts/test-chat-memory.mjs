@@ -7,7 +7,7 @@ const built = await build({ entryPoints: [fileURLToPath(new URL('../src/private-
   platform: 'node', format: 'esm', write: false })
 const { installChatMemory, recallQueryParts } = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'))
 const user = text => ({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } })
-function fixture(rows) {
+function fixture(rows, modern = false) {
   const events = [{ type: 'harness-remote/history-import/source', data: {} }, ...rows].map((e, seq) => ({ ...e, seq }))
   const agent = { id: 'current', session: { id: 'current', header: { id: 'current' }, eventAt: seq => events[seq] } }
   const definitions = []
@@ -16,6 +16,10 @@ function fixture(rows) {
     sessionQuery: { observeSession: async () => ({ source: 'live', header: agent.session.header, events, [Symbol.dispose]() {} }) },
     sessionProjections: { stateOf: () => ({ openTurnStartSeq: events.length }) },
     systemPrompt: { section() {}, getSectionOrder: () => 1, variable() {}, context() {} }, on() {} }
+  if (modern) {
+    ctx.agents.turnBoundaryOf = session => { assert.equal(session, agent.session); return { openTurnStartSeq: events.length } }
+    ctx.sessionProjections.stateOf = () => assert.fail('modern host should use the owning projection handle')
+  }
   installChatMemory(ctx, {
     // Mirrors the host distinction: generic extraction can include tool names
     // and arguments; the product adapter must remove non-visible blocks first.
@@ -31,6 +35,9 @@ test('query components are bounded lexical clues, not a hardcoded synonym list',
   assert(!recallQueryParts(['boat']).includes('舟'))
   assert(!recallQueryParts(['TOKEN_82937']).includes('T'))
   assert(recallQueryParts(['汉字'.repeat(60), '搜索'.repeat(60)]).length <= 24)
+})
+test('native agent turn boundary scopes recall on the current host', async () => {
+  assert.equal((await fixture([user('wind chime')], true).search({ query: 'chime' })).hits.length, 1)
 })
 test('zero literal hits can return labeled component candidates', async () => {
   const f = fixture([user('我想给小舟留个名字。')])

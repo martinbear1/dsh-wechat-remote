@@ -54,8 +54,8 @@ export declare class AssistantRegistry {
                 version: number;
                 presetId: string;
                 name: string;
-                state: "unknown" | "installed";
-                nativeState: "unknown" | "installed" | "disabled" | "stale";
+                state: "installed" | "unknown";
+                nativeState: "installed" | "unknown" | "disabled" | "stale";
             } | undefined;
             id: string;
             name: string;
@@ -71,29 +71,29 @@ export declare class AssistantRegistry {
             presetId: string;
             name: string;
             description: string;
-            templateId: "teacher" | "project" | "designer";
+            templateId: "designer" | "teacher" | "project";
             source: "builtin";
-            state: "unknown" | "installed";
-            nativeState: "unknown" | "installed" | "disabled" | "stale";
+            state: "installed" | "unknown";
+            nativeState: "installed" | "unknown" | "disabled" | "stale";
         } | {
             presetId?: string | undefined;
             replacement?: {
                 presetId: string;
                 name: string;
-                state: "unknown" | "installed";
+                state: "installed" | "unknown";
                 bundleName: string;
                 canRemoveAfterReview: boolean;
                 warning: string;
             } | undefined;
             templateId?: string | undefined;
-            nativeState?: "unknown" | "installed" | "disabled" | "stale" | "uninstalled" | undefined;
+            nativeState?: "installed" | "unknown" | "disabled" | "stale" | "uninstalled" | undefined;
             reason?: string | undefined;
             id: string;
             version: number;
             digest: string;
             name: string;
             description: string;
-            state: "unknown" | "installed" | "installing" | "draft";
+            state: "installed" | "unknown" | "installing" | "draft";
         })[];
     }>;
     draft(request: {
@@ -111,10 +111,10 @@ export declare class AssistantRegistry {
         version: number;
         digest: string;
         definition: AssistantDefinition;
-        state: "unknown" | "installed" | "installing" | "draft";
+        state: "installed" | "unknown" | "installing" | "draft";
     } | {
         source: string;
-        state: "unknown" | "installed";
+        state: "installed" | "unknown";
         id: string;
         version: number;
         digest: string;
@@ -183,7 +183,7 @@ export declare class AssistantRegistry {
         version: number;
         digest: string;
         definition: AssistantDefinition;
-        state: "unknown" | "installed" | "installing" | "draft";
+        state: "installed" | "unknown" | "installing" | "draft";
     } | undefined;
     close(): Promise<void>;
 }

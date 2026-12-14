@@ -46,6 +46,7 @@ export interface PluginPresentation {
   credential?: { configured: boolean; writable: boolean; revision: string }
   web?: { selectionNs: string; searchPath: string[]; fetchPath: string[]; useSearchApi: boolean; switchAvailable: boolean;
     apiValues: { searchProvider: string; fetchProvider: string }; messageValues: { searchProvider: string; fetchProvider: string } }
+  readAloud?: { revision: string; voice: string; voices: string[]; canConfigure: boolean }
   speech?: SpeechPresentation
   cua?: { revision: string; persistent: boolean; writable: boolean; system?: { accessibility: boolean; screenRecording: boolean };
     defaultPreset?: { isPtc: boolean; writable: boolean; revision: number };
@@ -53,8 +54,8 @@ export interface PluginPresentation {
     canRevoke: boolean; canRetryApproval: boolean }
 }
 export interface SpeechPresentation {
-  revision: string; selection: { providerId: string; language: string }; canConfigure: boolean; canPrepare: boolean; canCancel: boolean
+  revision: string; selection: { providerId: string; language: string; mode?: 'auto' | 'explicit' }; canConfigure: boolean; canPrepare: boolean; canCancel: boolean
   providers: { id: string; name: string; location: 'host-local' | 'cloud'; languages: string[]; downloadSources?: string[];
     setupEstimate?: { recommendedDiskBytes: number; expectedMemoryBytes: number; minimumMinutes: number; maximumMinutes: number };
-    preparation: { phase: string; completedBytes?: number; totalBytes?: number; startedAt?: number; steps?: { kind: string; status: string; startedAt?: number }[] } }[]
+    preparation: { phase: string; unavailable?: true; completedBytes?: number; totalBytes?: number; startedAt?: number; steps?: { kind: string; status: string; startedAt?: number }[] } }[]
 }

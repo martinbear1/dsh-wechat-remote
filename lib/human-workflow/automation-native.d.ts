@@ -3,6 +3,14 @@ interface Host {
     get(name: string): any;
     on(name: string, listener: (...args: any[]) => any, options?: unknown): () => void;
 }
+declare const CURRENT_SOURCE: "plugin:harness-remote-human-automation";
+declare module '@deepseek-ai/dsh-llm' {
+    interface MessageSourceMap {
+        [CURRENT_SOURCE]: {
+            kind: typeof CURRENT_SOURCE;
+        };
+    }
+}
 /** Install synchronously with the service, before any async ledger load. This
  * is a producer-specific replay gate, NOT a permission gate for all native
  * agents. Recognized plugin work needs an exact process-local lease even when

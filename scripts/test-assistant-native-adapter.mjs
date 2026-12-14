@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { dump, load } from 'js-yaml'
 import { entryListSchema, applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
 import { isJsExpr } from '@deepseek-ai/cordis-plugin-loader'
-import { createNativeAssistantAdapter, validateNativeAssistantPreview } from '../lib/assistant-presets/native-adapter.js'
+import { createNativeAssistantAdapter, validateNativeAssistantPreview, nativeAssistantCodec } from '../lib/assistant-presets/native-adapter.js'
 import { assistantGuidance, legacyAssistantGuidanceV1, legacyAssistantGuidanceV2, legacyAssistantGuidanceV3, legacyAssistantGuidanceV4, legacyAssistantGuidanceV5 } from '../lib/assistant-presets/definition.js'
 import { assistantTemplates } from '../lib/assistant-presets/catalog.js'
 import { renderPrompt, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
@@ -42,6 +42,17 @@ const base = () => [
   { id: 'skill', name: '@deepseek-ai/dsh-tool-skill' },
 ]
 const codec = { load: text => load(text, { schema: entryListSchema }) }
+test('a host exposing parseEntryYaml owns decoding and rejection without requiring a legacy schema', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'assistant-parser-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dependency = path.join(root, 'node_modules/@deepseek-ai/cordis-plugin-include')
+  await mkdir(dependency, { recursive: true })
+  await writeFile(path.join(dependency, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }))
+  await writeFile(path.join(dependency, 'index.js'), 'export function parseEntryYaml(s) { if (!s) throw new SyntaxError("invalid entry"); return ["host", s] }')
+  const parser = await nativeAssistantCodec(path.join(root, 'package.json'))
+  assert.deepEqual(parser.load('preset'), ['host', 'preset'])
+  assert.throws(() => parser.load(''), /invalid entry/)
+})
 function deferred() { let resolve; return { promise: new Promise(done => { resolve = done }), resolve: value => resolve(value) } }
 async function fixture(t, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'assistant-native-')), profile = path.join(directory, 'profile'), anchor = path.join(directory, 'installation.json')

@@ -7,6 +7,7 @@ export interface LegacyRealtimePeer {
     readonly readyState: number;
     readonly bufferedAmount: number;
     send(message: string): void;
+    sendBinary?(data: Uint8Array): void;
     close(code: number, reason: string): void;
 }
 export interface ReadonlySessionConflict {

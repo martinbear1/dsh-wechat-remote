@@ -15,6 +15,7 @@ export function service(host: PresentationHost, name: string, methods: string[])
 const bundleKinds: Record<string, string> = {
   '@deepseek-ai/dsh-experimental-cot-translation-bundle': 'translation',
   '@deepseek-ai/dsh-experimental-voice-input-bundle': 'speech',
+  '@deepseek-ai/dsh-read-aloud-bundle': 'read-aloud',
   '@deepseek-ai/dsh-cua-bundle': 'cua',
 }
 export function pageKind(item: PluginItem): string | undefined {
@@ -84,9 +85,10 @@ async function modelView(host: PresentationHost, form: Data): Promise<NonNullabl
   const selected = new Set(saved.map(routeKey)), candidates: NonNullable<PluginPresentation['models']>['candidates'] = []
   let status: 'ready' | 'error' = 'error', partial = true
   try {
-    const controller = service(host, 'sessionController', ['modelCatalog'])
-    if (controller) {
-      const catalog = await controller.modelCatalog()
+    const models = service(host, 'modelController', ['catalog'])
+    const legacy = models ? undefined : service(host, 'sessionController', ['modelCatalog'])
+    if (models || legacy) {
+      const catalog = models ? await models.catalog() : await legacy!.modelCatalog()
       if (!plain(catalog) || !Array.isArray(catalog.groups) || catalog.groups.length > 200) throw Error('catalog')
       for (const group of catalog.groups) {
         if (!plain(group) || !text(group.id) || !Array.isArray(group.models)) continue
@@ -102,6 +104,21 @@ async function modelView(host: PresentationHost, form: Data): Promise<NonNullabl
   for (const r of saved) if (!candidates.some(c => c.key === routeKey(r))) candidates.push({ ...r, key: routeKey(r), providerName: r.provider, modelName: r.model, available: false, selected: true })
   return { ns: form.ns, path: ['allowedModels'], enabledPath: ['enabled'], status, partial, candidates }
 }
+export async function readAloudView(controller: Data | undefined, signal: AbortSignal): Promise<PluginPresentation['readAloud']> {
+  if (!controller) return
+  const stop = new AbortController()
+  const lifetime = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(5000)])
+  try {
+    for await (const status of controller.follow(lifetime)) {
+      const synthesis = status?.synthesis
+      if (!synthesis || !text(synthesis.voice) || !Array.isArray(synthesis.voices) || synthesis.voices.length > 100
+        || !synthesis.voices.every(text) || !synthesis.voices.includes(synthesis.voice)) return
+      const voices = [...new Set<string>(synthesis.voices)]
+      return { voice: synthesis.voice, voices, revision: digest([synthesis.voice, voices]), canConfigure: typeof controller.configure === 'function' }
+    }
+  } finally { stop.abort() }
+}
+
 export async function speechView(host: PresentationHost): Promise<SpeechPresentation | undefined> {
   const controller = service(host, 'speechController', ['catalog'])
   if (!controller) return
@@ -111,8 +128,9 @@ export async function speechView(host: PresentationHost): Promise<SpeechPresenta
   for (const p of raw.providers) {
     if (!plain(p) || !text(p.id) || !text(p.name) || !['host-local', 'cloud'].includes(p.location) || !Array.isArray(p.languages) || !p.languages.every(text) || p.languages.length > 100 || !plain(p.preparation)) continue
     const phase = p.preparation.phase
-    if (!['unprepared', 'ready', 'standby', 'cancelled', 'downloading', 'checking', 'loading', 'waking', 'cancelling', 'failed'].includes(phase)) continue
-    const preparation: SpeechPresentation['providers'][number]['preparation'] = { phase }
+    if (!['unprepared', 'ready', 'standby', 'cancelled', 'downloading', 'checking', 'loading', 'waking', 'cancelling', 'failed', 'unavailable'].includes(phase)) continue
+    // Released phone readers validate the original phase vocabulary strictly.
+    const preparation: SpeechPresentation['providers'][number]['preparation'] = phase === 'unavailable' ? {phase:'failed',unavailable:true} : {phase}
     for (const key of ['completedBytes', 'totalBytes', 'startedAt'] as const) if (Number.isFinite(p.preparation[key]) && p.preparation[key] >= 0) preparation[key] = p.preparation[key]
     if (Array.isArray(p.preparation.steps)) preparation.steps = p.preparation.steps.filter((s: Data) => plain(s) && ['check','model','vad','verify','load'].includes(s.kind) && ['pending','running','complete','failed','cancelled'].includes(s.status)).slice(0, 20).map((s: Data) => ({kind:s.kind,status:s.status,...(Number.isFinite(s.startedAt) ? {startedAt:s.startedAt} : {})}))
     const setupEstimate = p.setupEstimate
@@ -121,7 +139,8 @@ export async function speechView(host: PresentationHost): Promise<SpeechPresenta
       ...(plain(setupEstimate) && ['recommendedDiskBytes','expectedMemoryBytes','minimumMinutes','maximumMinutes'].every(k => Number.isFinite(setupEstimate[k]) && setupEstimate[k] >= 0)
         ? { setupEstimate: {recommendedDiskBytes:setupEstimate.recommendedDiskBytes,expectedMemoryBytes:setupEstimate.expectedMemoryBytes,minimumMinutes:setupEstimate.minimumMinutes,maximumMinutes:setupEstimate.maximumMinutes} } : {}) })
   }
-  const selection = { providerId: raw.selection.providerId, language: raw.selection.language }
+  const selection: SpeechPresentation['selection'] = { providerId: raw.selection.providerId, language: raw.selection.language }
+  if (raw.selection.mode === 'auto' || raw.selection.mode === 'explicit') selection.mode = raw.selection.mode
   // Readiness progresses independently; it must not invalidate a user's configuration click.
   return { revision: digest([selection, providers.map(p => [p.id,p.languages,p.downloadSources])]), selection, providers,
     canConfigure: typeof controller.configure === 'function', canPrepare: typeof controller.prepare === 'function', canCancel: typeof controller.cancelPreparation === 'function' }
@@ -221,6 +240,10 @@ export async function presentation(host: PresentationHost, item: PluginItem, sec
     add('cot-translation','provider','翻译服务',{options:providers.map(value=>({label:labels[value]!,value}))})
     add('cot-translation','targetLanguage','目标语言',{help:'auto 使用界面语言；也可填写语言代码，例如 zh、en、ja'})
     result.notices = ['展开的思考内容会发送给所选翻译服务，可能包含私有代码或对话细节。','DeepSeek 翻译按所选账号或官方 API 凭据计费；Bing 和 Google 匿名接口可能拒绝或限制请求。']
+  } else if (id === 'read-aloud') {
+    result.saveMode = 'immediate'
+    result.readAloud = await readAloudView(service(host, 'readAloud', ['follow']), signal)
+    if (!result.readAloud) result.notices = ['当前节点暂未提供朗读音色。']
   } else if (id === 'speech') {
     result.saveMode = 'immediate'
     try { result.speech = await speechView(host) } catch { /* unavailable means no active controls */ }

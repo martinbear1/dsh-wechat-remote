@@ -35,6 +35,7 @@ export declare class DshCompatibilityApi implements DshCompatibilityTransport {
     readonly realtime: DshRealtimeCompatibility;
     private readonly connections;
     private disposed;
+    private voice?;
     constructor(ctx: Context, dshPort?: number | undefined, owner?: DshCompatibilityApi | undefined);
     createConnection(): DshCompatibilityApi;
     private get configuration();

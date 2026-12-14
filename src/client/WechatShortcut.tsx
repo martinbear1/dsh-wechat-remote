@@ -7,7 +7,7 @@ export function WechatShortcut({ wide, openPlugin }: { wide: boolean; openPlugin
   const open = async () => {
     if (pending.current) return
     pending.current = true; setOpening(true)
-    try { if (!await openPlugin()) setHelp(true) }
+    try { setHelp(!await openPlugin()) }
     finally { pending.current = false; setOpening(false) }
   }
   return <><button type="button" className={styles.sidebarButton} data-wide={wide} title="微信连接" aria-label="微信连接" disabled={opening} onClick={() => void open()}>

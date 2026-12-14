@@ -19,6 +19,7 @@ export interface LegacyRealtimePeer {
   readonly readyState: number
   readonly bufferedAmount: number
   send(message: string): void
+  sendBinary?(data: Uint8Array): void
   close(code: number, reason: string): void
 }
 
@@ -435,7 +436,12 @@ export class DshRealtimeCompatibility {
     })
     for await (const raw of iterable) {
       const frame = recordOf(raw)
-      if (!frame || frame.type === 'baseline') continue
+      if (!frame) continue
+      if (frame.type === 'baseline' || frame.type === 'pinned') {
+        const ids = frame.type === 'baseline' ? recordOf(frame.value)?.pinnedSessionIds : frame.pinnedSessionIds
+        if (Array.isArray(ids)) this.send(state, { type: 'host/pinned-sessions-changed', pinnedSessionIds: ids })
+        continue
+      }
       if (frame.type === 'upsert') this.send(state, { type: 'host/workspace-changed', workspace: frame.workspace })
       else if (frame.type === 'remove') this.send(state, { type: 'host/workspace-removed', workspaceId: frame.workspaceId })
       else if (frame.type === 'order') this.send(state, { type: 'host/workspace-order-changed', workspaceIds: frame.workspaceIds })

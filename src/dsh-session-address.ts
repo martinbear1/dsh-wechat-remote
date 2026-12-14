@@ -1,5 +1,7 @@
 import type { TypertGatewayLike } from './dsh-protocol-compat.js'
 
+export const isAuxiliarySession = (origin: unknown): boolean => origin === 'subagent' || origin === 'side'
+
 /** Host-only DSH addresses. These never become part of the mini-program RPC. */
 export type DshSessionAddress =
   | { readonly kind: 'session'; readonly sessionId: string }

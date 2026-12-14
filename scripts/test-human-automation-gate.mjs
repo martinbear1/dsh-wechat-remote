@@ -47,19 +47,21 @@ test('unrelated native/standard turns pass with unreadable history and one faile
   assert.equal((await h.pre(2)).kind, 'enter'); assert.equal((await h.call()).isError, false)
 })
 
-test('cold claimed producer replay is denied in empty continuation, direct request and native tools', async t => {
-  const j = history([
-    ['agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [own('cold')] }],
-    ['turn/start', { turn: 1 }],
-    ['agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }],
-  ]), h = await setup(t, j)
-  for (let i = 0; i < 20; i++) {
-    assert.equal((await h.pre(1)).kind, 'reject')
-    await assert.rejects(h.request(1), { code: 'automation-replay-denied' })
-    assert.equal((await h.call()).isError, true)
-  }
-  assert.equal(h.calls, 0); assert.equal(j.reads, 1, 'seed once, not three full scans per continuation')
-})
+for (const [format, identity] of [['legacy', source], ['v4', { kind: 'plugin:harness-remote-human-automation' }]]) {
+  test(`cold ${format} producer replay is denied in empty continuation, direct request and native tools`, async t => {
+    const j = history([
+      ['agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [{ ...own('cold'), source: identity }] }],
+      ['turn/start', { turn: 1 }],
+      ['agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }],
+    ]), h = await setup(t, j)
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await h.pre(1)).kind, 'reject')
+      await assert.rejects(h.request(1), { code: 'automation-replay-denied' })
+      assert.equal((await h.call()).isError, true)
+    }
+    assert.equal(h.calls, 0); assert.equal(j.reads, 1, 'seed once, not three full scans per continuation')
+  })
+}
 
 test('an unrelated malformed history entry cannot erase otherwise valid producer evidence', async t => {
   const j = history([['turn/start', { turn: 1 }], ['user/message', own('recognized')]])

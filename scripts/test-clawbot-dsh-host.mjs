@@ -652,7 +652,11 @@ test('installed native prompt schema, SessionController and AgentLoop preserve r
       const anchor = path.join(work, 'dsh/node_modules/@deepseek-ai/dsh/package.json')
       const require = createRequire(anchor), load = name => import(pathToFileURL(require.resolve(name)).href)
       const { Context } = await load('@deepseek-ai/cordis')
-      const { SessionStore } = await load('@deepseek-ai/dsh-session')
+      const { default: legacyStore } = await load('@deepseek-ai/dsh-session')
+      const sessionServices = legacyStore ? [legacyStore] : [
+        (await load('@deepseek-ai/dsh-session-store')).default,
+        (await load('@deepseek-ai/dsh-session-data-persisted')).default,
+      ]
       const { default: AgentRegistry } = await load('@deepseek-ai/dsh-agent')
       const { AgentLoop } = await load('@deepseek-ai/dsh-agent-loop')
       const { ToolRuntime } = await load('@deepseek-ai/dsh-tools')
@@ -670,8 +674,11 @@ test('installed native prompt schema, SessionController and AgentLoop preserve r
       ctx = new Context()
       // Await official service initialization: newer hosts register projections
       // and the Agent factory asynchronously through the native lifecycle.
-      await ctx.plugin(SystemPrompt, {}); await ctx.plugin(SessionStore); await ctx.plugin(Projections); await ctx.plugin(AgentRegistry)
+      await ctx.plugin(SystemPrompt, {})
+      for (const service of sessionServices) await ctx.plugin(service)
+      await ctx.plugin(Projections); await ctx.plugin(AgentRegistry)
       await ctx.plugin(ToolRuntime, {}); await ctx.plugin(Typert)
+      if (typeof ctx.tools.setRoot === 'function') await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native'))
       if (typeof ctx.tools.setExecutor === 'function') await ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
       // New hosts require their native access service even for the fixture's
       // direct internal calls. Do not replace it with an always-allow mock.
@@ -699,11 +706,15 @@ test('installed native prompt schema, SessionController and AgentLoop preserve r
       ctx.provide('workspaceRegistry', { archivedSessionIds: [], list: () => [], get: () => undefined })
       ctx.provide('fs', { resolve() { throw Error('no filesystem tools') } })
       let agent
-      ctx.provide('sessionQuery', { listSessions: async () => agent ? [{ header: agent.session.header }] : [],
+      const { default: SessionQuery } = await load('@deepseek-ai/dsh-session-query')
+      await ctx.plugin(SessionQuery)
+      // Keep the native live-list projection. The fixture observation traps any
+      // read of the old transcript, including while the unrelated turn streams.
+      Object.assign(ctx.sessionQuery, { listSessions: async () => agent ? [{ header: agent.session.header }] : [],
         async observeSession(sessionId) { assert.equal(sessionId, agent.id); return { header: agent.session.header,
           cursor: agent.session.seq - 1, get events() { throw Error('no old transcript reads') }, [Symbol.dispose]() {} } } })
-      await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 10 })
-      const loop = ctx.agentLoop
+      await ctx.plugin(AgentLoop, { maxParallelToolCalls: 10 })
+      const visibleTools = agent => typeof ctx.tools.setRoot === 'function' ? ctx.tools.getAll(agent) : ctx.tools.schemas(agent)
       let controller
       ctx.provide('typertGateway', { invoke({ namespace, method, args, signal }) {
         assert.equal(namespace, 'session')
@@ -713,17 +724,17 @@ test('installed native prompt schema, SessionController and AgentLoop preserve r
       } })
       await ctx.plugin(SessionController, {})
       controller = ctx.sessionController
-      agent = await loop.create('clawbot-native-fixture', model, { cwd: work })
+      agent = (await ctx.agents.create({ sessionId: 'clawbot-native-fixture', agentOptions: model, meta: { cwd: work } })).agent
       ctx.systemPrompt.context({ name: 'fixture-context', order: 1, text: () => 'Native runtime context, not user input.' })
       timeContext.apply(ctx, { timeZone: 'UTC', refreshIntervalMs: 60000 })
-      const host = new DshClawbotHost(ctx), beforeTools = JSON.stringify(ctx.tools.schemas(agent))
+      const host = new DshClawbotHost(ctx), beforeTools = JSON.stringify(visibleTools(agent))
       const target = await host.describeSession(agent.id, AbortSignal.timeout(5000))
       const result = await host.run({ sessionId: agent.id, requestId: 'clawbot-native-request', text: 'fixture request', expectedGeneration: target.generation }, AbortSignal.timeout(5000))
         .catch(error => { throw new Error(`native initial reply: ${error.code}; model calls: ${modelCalls}`) })
       await agent.whenIdle()
       assert.deepEqual(result, { text: 'native final reply' })
       assert.equal(nativePrompts, 1); assert.equal(modelCalls, 1)
-      assert.equal(JSON.stringify(ctx.tools.schemas(agent)), beforeTools)
+      assert.equal(JSON.stringify(visibleTools(agent)), beforeTools)
       const events = agent.session.snapshotEvents()
       assert.equal(events.find(e => e.type === 'user/message' && e.data.source.kind === 'user').data.source.rpcId, 'clawbot-native-request')
       assert(events.some(e => e.type === 'user/message' && e.data.source.kind === 'runtime-context'))

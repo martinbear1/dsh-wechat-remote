@@ -29,7 +29,11 @@ export async function verifyHistoryContinuation(work) {
   const { default: Group } = await load('@deepseek-ai/cordis-plugin-group')
   const { default: Llm, LlmAdapter, LlmError, CONTEXT_WINDOW_EXCEEDED_CODE,
     createUserMessage, createAssistantMessage, createSystemMessage } = await load('@deepseek-ai/dsh-llm')
-  const { default: SessionStore } = await load('@deepseek-ai/dsh-session')
+  const { default: legacyStore } = await load('@deepseek-ai/dsh-session')
+  const sessionServices = legacyStore ? [legacyStore] : [
+    (await load('@deepseek-ai/dsh-session-store')).default,
+    (await load('@deepseek-ai/dsh-session-data-persisted')).default,
+  ]
   const { default: Projection } = await load('@deepseek-ai/dsh-session-projection')
   const { default: SystemPrompt, renderPrompt } = await load('@deepseek-ai/dsh-system-prompt')
   const { default: Tools } = await load('@deepseek-ai/dsh-tools')
@@ -118,7 +122,8 @@ export async function verifyHistoryContinuation(work) {
     const ctx = new Context()
     ctx.baseUrl = pathToFileURL(path.join(work, 'dsh/')).href
     await ctx.plugin(Loader); ctx.loader.builtins.group = Group
-    for (const plugin of [Llm, SessionStore, Projection, SystemPrompt, Tools, Agents, TokenMeter, Commands, Web, Typert]) await ctx.plugin(plugin)
+    for (const plugin of [Llm, ...sessionServices, Projection, SystemPrompt, Tools, Agents, TokenMeter, Commands, Web, Typert]) await ctx.plugin(plugin)
+    if (typeof ctx.tools.setRoot === 'function') await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native'))
     if (typeof ctx.tools.setExecutor === 'function') await ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
     await ctx.plugin(JsonlPersistence.default ?? JsonlPersistence, { root, compression: 'none' })
     await ctx.plugin(SessionQuery, { path: ':memory:', openAt: 'never' })
@@ -139,7 +144,7 @@ export async function verifyHistoryContinuation(work) {
     })
     ctx.provide('profileContext', { name: 'fixture', home: path.join(root, 'profile-home'), dir: path.join(root, 'profile-home/profiles/fixture'), installAnchor: anchor })
     ctx.provide('typertGateway', {})
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.provide('remoteAccess', {})
     await ctx.plugin(SessionController, {})
     const controller = ctx.sessionController
@@ -157,8 +162,11 @@ export async function verifyHistoryContinuation(work) {
     }
     assert.equal(ctx.agentPresets.defaultId, 'standard')
     assert.equal(ctx.get('compaction'), undefined, 'preset compaction must not become the global service')
-    assert.deepEqual(ctx.tools.schemas().map(row => row.name), [], 'preset tools must not leak globally')
+    assert.deepEqual(toolView(ctx).map(row => row.name), [], 'preset tools must not leak globally')
     return { ctx, controller, adapter, continuationOwner }
+  }
+  function toolView(ctx, agent) {
+    return typeof ctx.tools.setRoot === 'function' ? ctx.tools.getAll(agent) : ctx.tools.schemas(agent)
   }
   async function createImported(h, id, seed) {
     const handle = await h.ctx.agents.create({ sessionId: id, seed,
@@ -169,7 +177,11 @@ export async function verifyHistoryContinuation(work) {
     const prompt = renderPrompt(await h.ctx.systemPrompt.assemble({ scope: handle.agent }))
     assert(!/coding agent|software engineer|Your working directory is/i.test(prompt), 'preset must not inherit coding persona/cwd')
     assert(!prompt.includes(firstUser), 'source user settings are not root system instructions')
-    assert.deepEqual(h.ctx.tools.schemas(handle.agent).map(row => row.name).sort(), ['chat_history_read', 'chat_history_search', 'web_fetch', 'web_search'])
+    const imported = seed[0]?.type === 'harness-remote/history-import/source'
+    // Legacy schemas without a tool-set include conditional declarations. New roots expose this Agent's actual view.
+    const visibleRecall = imported || typeof h.ctx.tools.setRoot !== 'function'
+    assert.deepEqual(toolView(h.ctx, handle.agent).map(row => row.name).sort(), visibleRecall
+      ? ['chat_history_read', 'chat_history_search', 'web_fetch', 'web_search'] : ['web_fetch', 'web_search'])
     assert(serviceForAgent(h.ctx, handle.agent, 'compaction'), 'real isolated native compaction must mount')
     await handle.agent.whenIdle()
     await handle.dispose()
@@ -182,6 +194,39 @@ export async function verifyHistoryContinuation(work) {
     if ('error' in found) throw found.error
     assert.equal(found.agent.id, id, 'resume must not create a replacement session')
     return { sessionId: found.agent.id, agentPreset: h.ctx.agentPresets.composedPreset(found.agent.ctx) }
+  }
+  // Exercise released archives without assuming all newer preset features.
+  if (process.env.HARNESS_NATIVE_REMOTE_PROBE) {
+    const h = await harness(path.join(work, 'native-remote-probe'), false, false)
+    try {
+      const { ModelController } = await load('@deepseek-ai/dsh-api-settings-controller')
+      // Production's Typert loader consumes each installed package's generated
+      // manifest. The isolated synthetic host mounts controller plugins directly.
+      for (const api of ['session-controller', 'settings-controller']) {
+        const manifest = await load('@deepseek-ai/dsh-api-' + api + '/typert')
+        h.ctx.typert.register(manifest.TYPERT)
+      }
+      if (ModelController) await h.ctx.plugin(ModelController)
+      const { invokeHostRemote } = await import(pathToFileURL(path.resolve(productRoot, '../dsh-host-contract.js')).href)
+      const { nativeCapabilities } = await import(pathToFileURL(path.join(productRoot,'native.js')).href)
+      const routes = []
+      const gateway = { invoke: async request => {
+        const endpoint = request.namespace + '/' + request.method
+        routes.push(endpoint)
+        if (endpoint === 'models/catalog') return h.ctx.modelController.catalog()
+        if (endpoint === 'session/modelCatalog' && typeof h.controller.modelCatalog === 'function') return h.controller.modelCatalog()
+        throw new Error('unavailable endpoint ' + endpoint)
+      } }
+      let catalog, error
+      try { catalog = await invokeHostRemote(h.ctx, gateway, {namespace:'session',method:'modelCatalog',args:{},signal:new AbortController().signal}) }
+      catch (failure) { error = String(failure.message) }
+      const result = { nativeVersion: JSON.parse(fs.readFileSync(path.join(work,'dsh/node_modules/@deepseek-ai/dsh/package.json'))).version,
+        catalog: Array.isArray(catalog?.groups) && Array.isArray(catalog?.failures), routes,
+        nativeImport:(await nativeCapabilities(h.ctx)).supported, endpointRegistered:!!h.ctx.typert.local.get('models/catalog'),
+        ...(error?{error}:{}) }
+      console.log(JSON.stringify(result))
+    } finally { await h.ctx.fiber.dispose() }
+    return
   }
   for (const inHistory of [false, true]) {
     const root = path.join(work, `sessions-${inHistory}`), id = `continuation-${inHistory}`, seed = seedHistory()
@@ -214,7 +259,7 @@ export async function verifyHistoryContinuation(work) {
       assert(requestText(h.adapter.requests[1]).includes(firstUser))
       assert(!agent.session.snapshotEvents().some(row => row.type.startsWith('compaction/')))
       const standard = await h.controller.create({ workspaceId: 'synthetic-workspace', agentPreset: 'standard' })
-      assert.deepEqual(h.ctx.tools.schemas(h.ctx.agents.get(standard.sessionId)).map(row => row.name), [])
+      assert.deepEqual(toolView(h.ctx, h.ctx.agents.get(standard.sessionId)).map(row => row.name), [])
       checks.push({ scenario: `native-preset-cold-resume-${inHistory ? 'in-history' : 'leading-only'}`,
         sectionAdmissions: sections, firstRoles: first.messages.map(row => row.role), secondRoles: h.adapter.requests[1].messages.map(row => row.role),
         tools: first.tools.map(row => row.name), originalSettingsAndPublishedReasoningRetained: true,
@@ -365,7 +410,7 @@ export async function verifyHistoryContinuation(work) {
     await h.continuationOwner.dispose()
     await assert.rejects(h.ctx.agentPresets.resolve(definition.id), { code: 'agent-preset/not-found' })
     assert.equal(h.ctx.agentPresets.defaultId, 'standard')
-    assert.deepEqual(h.ctx.tools.schemas().map(row => row.name), [])
+    assert.deepEqual(toolView(h.ctx).map(row => row.name), [])
     assert.equal(h.ctx.get('compaction'), undefined)
     checks.push({ scenario: 'resource-component-disposal', nativeRegistrationWithdrawn: true, otherDefaultUnchanged: true })
   } finally { await h.ctx.fiber.dispose() }
@@ -383,7 +428,7 @@ export async function verifyHistoryContinuation(work) {
     await assert.rejects(h.ctx.agentPresets.resolve(definition.id), { code: 'agent-preset/not-found' })
     await assert.rejects(h.ctx.agentPresets.resolve('harness-web-continuation'), { code: 'agent-preset/not-found' })
     assert.equal(h.ctx.agentPresets.defaultId, 'standard')
-    assert.deepEqual(h.ctx.tools.schemas().map(row => row.name), [])
+    assert.deepEqual(toolView(h.ctx).map(row => row.name), [])
     await serviceOwner.dispose()
     await assert.rejects(h.ctx.agentPresets.resolve(definition.id), { code: 'agent-preset/not-found' })
     assert.equal(fs.existsSync(path.join(work, 'synthetic-receipts')), false, 'registration/unload must not create import data')
@@ -475,7 +520,7 @@ export async function verifyHistoryContinuation(work) {
       assert(h.adapter.requests.filter(r => r.purpose === 'compaction').length > 1)
       assert.deepEqual(agent.session.snapshotEvents().slice(0, seed.length), seed)
       assert.equal(h.ctx.get('compaction'), undefined)
-      assert.deepEqual(h.ctx.tools.schemas(), [])
+      assert.deepEqual(toolView(h.ctx), [])
       const conversationRequest = ownRequests.find(r => r.purpose !== 'compaction')
       assert(conversationRequest.tools.some(t => t.name === 'chat_history_search'))
       checks.push({ scenario: 'actual-preset-large-first-continuation', rounds: 3500,

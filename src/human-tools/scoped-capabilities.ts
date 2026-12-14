@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { ToolDefinition, ToolRuntime } from '@deepseek-ai/dsh-tools'
 
 type Dispose = () => void
@@ -16,6 +16,11 @@ export class ScopedCapabilities {
   constructor(private readonly lifetime: AbortSignal, private readonly authorize?: (tool: string, signal: AbortSignal) => Promise<void>) {}
 
   has(name: string): boolean { return !this.closed && this.definitions.has(name) }
+
+  hasMountedTools(scope: object, names: readonly string[]): boolean {
+    return !this.closed && names.every(name => this.definitions.has(name))
+      && scopeChainOf(scope).some(owner => this.mounts.has(owner))
+  }
 
   add(tool: ToolDefinition): Dispose {
     this.assertPreparing()

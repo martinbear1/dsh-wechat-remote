@@ -110,6 +110,7 @@ export declare class HumanToolsService extends TypertRemoteService {
     /** Internal native composition API, deliberately not a Remote method.
      * Await backend readiness without creating a session or changing a preset. */
     mountCapabilities(ctx: Context): Promise<() => void>;
+    hasMountedTools(scope: object, names: readonly string[]): boolean;
     private initialize;
     private closeLifecycle;
     private automationScope;

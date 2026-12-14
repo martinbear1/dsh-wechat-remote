@@ -1,4 +1,5 @@
 import type { HarnessRemoteHostDescription } from './pairing-client.js'
+import { bundleNames, readOwnBundles, type BundleReader } from './own-bundles.js'
 
 export interface InstallationState {
   phase: 'ready' | 'restart-required' | 'disabled' | 'incomplete' | 'unknown'
@@ -11,11 +12,9 @@ interface Bundle {
   rows: Array<{ entryId?: string }>
 }
 interface Plugin { entryId: string; enabled: boolean; fiberPhase: string | null }
-interface Manager {
-  listBundles(): Promise<{ ok: boolean; value?: Bundle[] }>
+interface Manager extends BundleReader<Bundle> {
   listPlugins(): Promise<{ ok: boolean; value?: Plugin[] }>
 }
-const owners = ['dsh-wechat-remote', '@harness-remote/dsh-wechat-remote']
 const version = (value: unknown): string | undefined => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(value) ? value : undefined
 
 /** Presentation only: never an installation/update admission check. */
@@ -31,18 +30,18 @@ export function pendingRestart(running: unknown, installed: unknown, scope?: str
  * the old host's running version without invoking new updater operations. */
 export async function readInstallationState(get: (name: string) => unknown,
   describe: () => Promise<HarnessRemoteHostDescription>, packageName: string): Promise<InstallationState> {
-  if (!owners.includes(packageName)) return { phase: 'unknown' }
+  if (!bundleNames.includes(packageName)) return { phase: 'unknown' }
   const manager = get('remote.pluginManager') as Manager | undefined
   const [host, bundles, plugins] = await Promise.all([
     describe().catch(() => undefined),
-    manager?.listBundles?.().catch(() => undefined),
+    manager?.listBundles ? readOwnBundles(manager).catch(() => undefined) : undefined,
     manager?.listPlugins?.().catch(() => undefined),
   ])
   const scope = host?.gate?.profileScope
   const state: InstallationState = { phase: 'unknown',
     ...(scope === 'desktop' || scope === 'web' ? { scope } : {}), runningVersion: version(host?.pluginVersion) }
   if (!bundles?.ok || !Array.isArray(bundles.value)) return state
-  const installed = bundles.value.filter(row => owners.includes(row.name) && row.installed)
+  const installed = bundles.value.filter(row => bundleNames.includes(row.name) && row.installed)
   if (installed.length !== 1 || installed[0].name !== packageName) return state
   const own = installed[0]
   state.installedVersion = version(own.version)

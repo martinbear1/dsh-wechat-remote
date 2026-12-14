@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { symbols } from '@deepseek-ai/cordis'
 import { formSection, localized, plain, validateOperations } from './schema.js'
 import type { PluginItem, PluginSection, PluginStatus } from './protocol.js'
-import { builtinCards, catalogPolicy, visibleBundles, type BuiltinCard, type CatalogPolicy } from './catalog.js'
-import { presentation, independentWeb, pageKind, effective, hasModelRouteSchema, route, routeKey, service, speechView, cuaView, webCredentialRef, credentialRevision } from './presentation.js'
+import { builtinCards, catalogPolicy, connectorStates, installedBundleMention, visibleBundles, type BuiltinCard, type CatalogPolicy } from './catalog.js'
+import { presentation, independentWeb, pageKind, effective, hasModelRouteSchema, route, routeKey, service, readAloudView, speechView, cuaView, webCredentialRef, credentialRevision } from './presentation.js'
 type Data = Record<string, any>
 export interface PluginHost { get(name: string): unknown }
 // Structural public-service contracts keep old peer packages optional. Every method is capability-checked at runtime.
@@ -153,16 +153,18 @@ export class NativePluginManager {
     const snapshot = await this.snapshot()
     signal.throwIfAborted()
     if (action === 'list') {
-      return { protocolVersion: 1, catalogVersion: 2, items: [...snapshot.builtins.map(card => this.item(card.row, 'plugin', snapshot)),
+      const connectors = connectorStates(snapshot.bundles, this.host.get('connectors'))
+      return { protocolVersion: 1, catalogVersion: 2, ...(connectors ? { connectors } : {}), items: [...snapshot.builtins.map(card => this.item(card.row, 'plugin', snapshot)),
         ...snapshot.visible.map(b => this.item(b, 'bundle', snapshot))] }
     }
     const target = this.target(input, snapshot), { item, rows, row, kind } = target
     if (action === 'detail') {
       const sections = this.sections(rows, snapshot)
+      const mention = kind === 'bundle' ? await installedBundleMention(this.host.get('profileContext'), row, item.title) : undefined
       const page = await presentation(this.host, item, sections, snapshot.forms, signal)
       if (identity(this.manager()) !== identity(snapshot.manager) || identity(this.settings()) !== identity(snapshot.settings)) fail('native_unavailable', '插件管理接口正在重载，请刷新。')
       const desktopOnly = sections.length === 0 || sections.some(s => s.customPage || s.unsupported.length > 0)
-      return { item, rows: item.builtin ? [] : rows.map(r => this.item(r, 'plugin', snapshot)), sections, desktopOnly, ...(page ? { presentation: page } : {}),
+      return { item, ...(mention ? { mention } : {}), rows: item.builtin ? [] : rows.map(r => this.item(r, 'plugin', snapshot)), sections, desktopOnly, ...(page ? { presentation: page } : {}),
         ...(desktopOnly ? { desktopReason: snapshot.settingsUnavailable
           ? '电脑暂时无法读取原生设置，配置编辑已停用；插件目录和可用开关仍可操作，请在电脑端检查后刷新。'
           : '自定义页面、设备授权及未提供通用表单的功能需在电脑端使用；这里可管理已提供的原生设置。' } : {}) }
@@ -171,6 +173,22 @@ export class NativePluginManager {
     if (!manager || identity(manager) !== identity(snapshot.manager)) fail('native_unavailable', '原生插件管理接口已停用或重载，请刷新。')
     if (action === 'write-page') return this.writePage(input, item, rows, snapshot, signal)
     if (action === 'official-action') {
+      if (pageKind(item) === 'read-aloud') {
+        if (input.operation !== 'read-aloud-voice' || !item.enabled || this.protectedBundle(row, snapshot))
+          fail('operation_unavailable', '当前节点无法更改朗读音色。')
+        const controller = service(this.host, 'readAloud', ['follow', 'configure'])
+        const current = await readAloudView(controller, signal)
+        if (!controller || !current?.canConfigure) fail('operation_unavailable', '当前节点无法更改朗读音色。')
+        if (input.expectedRevision !== current.revision) fail('settings_conflict', '朗读音色已变化，请刷新后重选。')
+        if (!current.voices.includes(input.voice)) fail('invalid_settings', '请选择当前节点提供的音色。')
+        signal.throwIfAborted()
+        if (identity(this.manager()) !== identity(snapshot.manager) || identity(service(this.host, 'readAloud', ['follow', 'configure']) as any) !== identity(controller as any))
+          fail('native_unavailable', '朗读服务正在重载，请刷新。')
+        if (current.voice === input.voice) return {changed:false, application:'applied'}
+        await controller.configure({voice:input.voice})
+        if ((await readAloudView(controller, signal))?.voice !== input.voice) fail('settings_conflict', '电脑未确认所选音色，请刷新。')
+        return {changed:true, application:'applied'}
+      }
       if (pageKind(item) === 'cua') {
         if (!item.enabled || this.protectedBundle(row,snapshot) || input.confirm !== true) fail('operation_unavailable','请确认本次电脑操作设置。')
         const controller = service(this.host,'cuaAccess',['ptcConfiguration']), current = await cuaView(this.host,snapshot.forms)
@@ -205,13 +223,16 @@ export class NativePluginManager {
         const patch = input.patch
         if (!current.canConfigure || !plain(patch) || !Object.keys(patch).length || Object.keys(patch).some(k => !['providerId','language'].includes(k))) fail('invalid_settings','语音设置无效。')
         const provider = current.providers.find(p => p.id === (patch.providerId ?? current.selection.providerId))
-        if (!provider || patch.language !== undefined && !provider.languages.includes(patch.language)) fail('invalid_settings','请选择当前可用的识别服务和语言。')
+        const automatic = patch.providerId === 'auto' && current.selection.mode !== undefined
+        const languageProviders = current.selection.mode ? current.providers : provider ? [provider] : []
+        if ((patch.providerId !== undefined && !provider && !automatic) || (patch.language !== undefined && !languageProviders.some(p => p.languages.includes(patch.language))))
+          fail('invalid_settings','请选择当前可用的识别服务和语言。')
         await controller.configure(patch)
       } else {
         const provider = current.providers.find(p => p.id === input.providerId)
         if (!provider) fail('invalid_settings','此识别服务已不可用。')
         if (input.operation === 'speech-prepare') {
-          if (!current.canPrepare || !['unprepared','cancelled','failed'].includes(provider.preparation.phase)) fail('operation_unavailable','当前状态无需重新准备。')
+          if (!current.canPrepare || provider.location !== 'host-local' || provider.preparation.unavailable || !['unprepared','cancelled','failed'].includes(provider.preparation.phase)) fail('operation_unavailable','当前状态无需重新准备。')
           if (input.downloadSource !== undefined && (typeof input.downloadSource !== 'string' || !provider.downloadSources?.includes(input.downloadSource))) fail('invalid_settings','请选择服务提供的下载源。')
           await controller.prepare(provider.id, input.downloadSource === undefined ? undefined : {downloadSource:input.downloadSource})
         } else if (input.operation === 'speech-cancel') {

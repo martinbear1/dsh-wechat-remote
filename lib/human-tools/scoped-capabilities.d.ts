@@ -14,6 +14,7 @@ export declare class ScopedCapabilities {
     private closed;
     constructor(lifetime: AbortSignal, authorize?: ((tool: string, signal: AbortSignal) => Promise<void>) | undefined);
     has(name: string): boolean;
+    hasMountedTools(scope: object, names: readonly string[]): boolean;
     add(tool: ToolDefinition): Dispose;
     contribute(register: Contribution): Dispose;
     mount(ctx: Context): Dispose;

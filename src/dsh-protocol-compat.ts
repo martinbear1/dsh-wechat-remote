@@ -632,7 +632,7 @@ async function sessionModelsValue(
 async function selectModelValue(gateway: TypertGatewayLike, request: JsonRecord, signal: AbortSignal): Promise<unknown> {
   signal.throwIfAborted()
   modelIdentityFormat(request)
-  const { modelIdentity: _format, ...native } = request
+  const { modelIdentity: _format, childSession, ...native } = request
   let aliased = false
   if (needsModelAliasResolution(request)) {
     const catalog = await gateway.invoke({ namespace: 'session', method: 'modelCatalog', args: {}, signal })
@@ -643,7 +643,10 @@ async function selectModelValue(gateway: TypertGatewayLike, request: JsonRecord,
   signal.throwIfAborted()
   // Exactly one native mutation. DSH still validates provider, reasoning effort,
   // session ownership and permissions. A receipt is not permission to replay.
-  const result = await gateway.invoke({ namespace: 'session', method: 'selectModel', args: { request: native }, signal })
+  const {sessionId, ...selection} = native
+  const result = childSession === true
+    ? await gateway.invoke({namespace:'subagents', method:'selectModelByUser', args:{request:{childSessionId:sessionId, ...selection}}, signal})
+    : await gateway.invoke({ namespace: 'session', method: 'selectModel', args: { request: native }, signal })
   const receipt = recordOf(result)
   return aliased && receipt && recordOf(receipt.selected)
     ? { ...receipt, selected: legacyModelSelection(receipt.selected) } : result

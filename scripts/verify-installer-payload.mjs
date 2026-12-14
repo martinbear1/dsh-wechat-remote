@@ -1,12 +1,15 @@
 /** Read-only release gate. Compare both final artifacts byte for byte. */
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
+import { auditNativeArchive } from '../lib/update-download.js'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 const [installer, pluginArchive, expectedVersion] = process.argv.slice(2)
 assert(installer && pluginArchive && expectedVersion,
   'Pass packed installer, exact plugin tarball and expected release version')
 assert(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(expectedVersion), 'Invalid expected release version')
+// Exercise the same bounded reader used by deployed updaters before shipping.
+auditNativeArchive(fs.readFileSync(installer), expectedVersion)
 const extract = (archive, file) => execFileSync('tar', ['-xOf', archive, file], { windowsHide: true, maxBuffer: 32 * 1024 * 1024 })
 const pkg = JSON.parse(extract(installer, 'package/package.json'))
 const payload = extract(installer, 'package/assets/plugin.tgz')

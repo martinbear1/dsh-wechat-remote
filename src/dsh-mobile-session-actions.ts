@@ -19,6 +19,7 @@ export function mobileSessionCapabilities(ctx: HostContext) {
 }
 
 export function supportsSideFork(ctx: HostContext): boolean {
+  if (descriptor(ctx, 'sidechat/fork')) return true
   try {
     const codec = descriptor(ctx, 'session/fork')?.parameters?.find((p: Row) => p.wire === 'request')?.codec
     const schema = typeof codec?.create === 'function' ? codec.create() : codec?.schema
@@ -105,7 +106,7 @@ async function checkArchiveWorktree(ctx: HostContext, gateway: Row, request: Row
 
 const archiveRequest = new AsyncLocalStorage<symbol>()
 type ActivityContext = HostContext & {
-  on(name: 'workspace/session-activity', listener: (input: { sessionId: string }, next: () => Promise<unknown>) => Promise<unknown>, prepend: boolean): () => void
+  on(name: 'workspace/session-activity', listener: (input: { sessionId: string }, next: () => Promise<unknown>) => Promise<unknown>, options: { prepend: true }): () => void
 }
 
 export async function archiveMobileSession(ctx: HostContext, gateway: Row, request: Row) {
@@ -119,7 +120,7 @@ export async function archiveMobileSession(ctx: HostContext, gateway: Row, reque
     const dispose = scope.on('workspace/session-activity', async ({ sessionId }, next) => {
       if (archiveRequest.getStore() === token) await checkArchiveWorktree(ctx, gateway, request, sessionId)
       return next()
-    }, true)
+    }, { prepend: true })
     try {
       return await archiveRequest.run(token, () => gateway.invoke(request))
     } finally {

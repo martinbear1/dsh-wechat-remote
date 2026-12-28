@@ -19,7 +19,7 @@ export declare function chatCompactionConfig(value: unknown): {
  * also allows contract tests without a live model or real session. */
 export declare function createChatCompactionPlugin(native: {
     BasicCompactionEngine: NativeEngine;
-}, llm: Row, instruction: string): {
+}, llm: Row, instruction: string, engineVersion?: string): {
     new (ctx: Row, config?: Row): {
         readonly imported: ReturnType<typeof installImportedContinuation>;
         compactIfNeeded(agent: Row, trigger: string, signal?: AbortSignal): Promise<any>;

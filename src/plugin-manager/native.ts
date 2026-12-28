@@ -131,7 +131,7 @@ export class NativePluginManager {
       const section = formSection(view, localized(row.meta?.title, row.moduleName), settings?.writable !== false && !this.protectedRow(row, snapshot))
       if (view.ns === 'cot-translation') {
         const provider = section.fields.find(field => field.path.length === 1 && field.path[0] === 'provider')
-        if (provider) provider.description = '翻译会将选中的思考文本交给该服务；DeepSeek 翻译可能产生费用。这里修改宿主设置，不会立即翻译。'
+        if (provider) provider.description = '翻译会将选中的思考文本交给该服务；模型翻译可能产生费用。这里修改宿主设置，不会立即翻译。'
       }
       return section
     }))

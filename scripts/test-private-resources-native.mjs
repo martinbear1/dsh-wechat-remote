@@ -92,9 +92,10 @@ if (!childStage) {
     ctx.provide('attachments', { admitPromptContent: async content => structuredClone(content),
       imageLimits: { maxImageBytes: 1, maxImagesPerMessage: 1, maxMessageImageBytes: 1, maxImagePixels: 1, maxImageDimension: 1, mediaTypes: [] } })
     ctx.provide('fileUploads', { registerAgentResolver: () => () => {} })
-    const workspace = { id: 'fixture-workspace', path: work, sessionIds: [],
+    const workspace = { id: 'fixture-workspace', path: work, defaultEnvironmentId: 'fixture-env', sessionIds: [],
       async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id) } }
     ctx.provide('workspaceRegistry', { archivedSessionIds: [], list: () => [workspace],
+      environments: { mainDirectory(id) { assert.equal(id, workspace.defaultEnvironmentId); return work } },
       get: id => id === workspace.id ? workspace : undefined })
     ctx.provide('fs', {
       async resolve(value) {

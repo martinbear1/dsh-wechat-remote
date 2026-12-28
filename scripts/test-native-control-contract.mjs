@@ -59,7 +59,11 @@ const ctx = { get(name) {
 } }
 const rows = [{ sessionId: 's', origin: 'root', agentAvailable: true },
   { sessionId: 'c', origin: 'subagent', parentSessionId: 's', agentAvailable: true }]
-const nativeGateway = { async invoke(call) {
+const nativeGateway = { async *stream(call) {
+  contract(call.namespace,call.method,call.args)
+  assert.equal(call.method,'searchStream')
+  yield {type:'done',available:true,complete:true,hasMore:false}
+}, async invoke(call) {
   contract(call.namespace, call.method, call.args)
   if (call.namespace === 'session' && call.method === 'list') return { items: rows }
   if (call.namespace === 'session' && call.method === 'projections') return {

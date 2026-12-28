@@ -1,6 +1,7 @@
 /** One-way, creation-only adapter to DSH's public Agent factory and Session
  * persistence contracts. Never writes host logs/configuration directly, starts a model turn,
  * or changes an existing Session. Optional native modules load only on demand. */
+import { workspaceDirectory } from '../dsh-workspace-directory.js'
 import { createHash } from 'node:crypto'
 import { setImmediate as yieldImportWork } from 'node:timers/promises'
 import { HistorySourceError } from './source.js'
@@ -81,7 +82,7 @@ async function nativeModules() {
   } catch { return fail('native-unavailable') }
 }
 function services(ctx: ImportHost): Native {
-  const value = Object.fromEntries(['agents', 'sessions', 'sessionPersistence', 'workspaceRegistry', 'agentDefaultModel', 'agentPresets'].map(key => [key, ctx.get(key)]))
+  const value = Object.fromEntries(['agents', 'sessions', 'sessionPersistence', 'sessionData', 'workspaceRegistry', 'agentDefaultModel', 'agentPresets'].map(key => [key, ctx.get(key)]))
   for (const [key, methods] of Object.entries({ agents: ['get', 'create'], sessions: ['get', 'flush'],
     sessionPersistence: ['stat', 'open'], workspaceRegistry: ['get'], agentDefaultModel: ['currentSelection'] })) {
     if (methods.some(method => typeof value[key]?.[method] !== 'function')) fail('native-unavailable')
@@ -297,7 +298,7 @@ export async function inspectNativeImport(ctx: ImportHost, request: NativeImport
     const origin = events[0], markers = events.filter((event: Native) => event.type === COMPLETE)
     if (origin?.type !== SOURCE || origin.ignorable !== true || origin.data?.schema !== 1 || origin.data.sourceHash !== request.sourceHash
       || origin.data.workspaceId !== request.workspaceId || request.branchId !== undefined && origin.data.branchId !== request.branchId
-      || markers.length !== 1 || handle.header.id !== request.sessionId || handle.header.cwd !== workspace.path
+      || markers.length !== 1 || handle.header.id !== request.sessionId || !handle.header.cwd || handle.header.cwd !== workspaceDirectory(native.workspaceRegistry, workspace)
       || !workspace.sessionIds.includes(request.sessionId)) return result
     const marker = markers[0]
     if (marker.ignorable !== true || marker.data?.schema !== 1 || marker.data.sourceHash !== request.sourceHash
@@ -329,7 +330,9 @@ async function prepareNativeImport(ctx: ImportHost, request: NativeImportRequest
     || resolved.disabled === true || resolved.enabled === false
     || request.presetId !== undefined && resolved.id !== request.presetId)) fail('preset-unavailable')
   const preset = resolved?.id
-  const meta = { cwd: workspace.path, ...(preset === undefined ? {} : { agentPreset: preset }) }
+  const cwd = workspaceDirectory(native.workspaceRegistry, workspace)
+  if (!cwd) return fail('workspace-unavailable')
+  const meta = { cwd, ...(preset === undefined ? {} : { agentPreset: preset }) }
   await validateArchive(modules, seed, { version: 4, id: request.sessionId, createdAt: Date.now(), isSeeded: false, delegationDepth: 0, ...meta })
   if (request.archivePath) {
     const attachments = ctx.get('attachments'), mapped = structuredClone(request.conversation)
@@ -393,18 +396,26 @@ export async function commitNativeImport(ctx: ImportHost, request: NativeImportR
   // Long preflight can cross a natural lease expiry. Refresh only its original
   // owner/intent, then retain the synchronous final admission fence below.
   try { await revalidate?.(); signal?.throwIfAborted() } catch { throw new NativeImportPreflightError('authorization-changed') }
-  if (native.workspaceRegistry.get(request.workspaceId) !== workspace) throw new NativeImportPreflightError('workspace-changed')
+  if (native.workspaceRegistry.get(request.workspaceId) !== workspace || workspaceDirectory(native.workspaceRegistry, workspace) !== meta.cwd) throw new NativeImportPreflightError('workspace-changed')
   // The caller may fence authority changes while native preflight awaited IO.
   // This synchronous boundary is the LAST admission check. After create starts
   // the import owns its native write; revocation must not interrupt that write.
   try { beforeCreate?.() } catch { throw new NativeImportPreflightError('authorization-changed') }
   let handle: Native | undefined
   try {
-    const created: Native = await native.agents.create({ sessionId: request.sessionId, seed, meta,
+    const options = {
       agentOptions: { provider: selection.provider, model: selection.model }, ...(signal ? { signal } : {}),
       setup: async (agentCtx: Native) => {
         if (presets && (await presets.mount(agentCtx, preset))?.id !== preset) fail('preset-unavailable')
-      } })
+      } }
+    let created: Native
+    if (typeof native.sessionData?.create === 'function' && typeof native.agents.createFromData === 'function') {
+      const header = { version: 4, id: request.sessionId, createdAt: Date.now(), isSeeded: false, delegationDepth: 0, ...meta }
+      const data = await native.sessionData.create(header, { seed, signal })
+      created = await native.agents.createFromData(data, { ...options, mode: 'create' })
+    } else {
+      created = await native.agents.create({ sessionId: request.sessionId, seed, meta, ...options })
+    }
     if (!created || typeof created.dispose !== 'function' || created.agent?.session?.id !== request.sessionId) fail('uncertain')
     handle = created
     if (!await native.sessions.flush(created.agent.session)) fail('uncertain')
@@ -415,12 +426,12 @@ export async function commitNativeImport(ctx: ImportHost, request: NativeImportR
     const read = await native.sessionPersistence.open(request.sessionId, 'read', signal ? { signal } : undefined)
     try {
       const stored = await read.read(0, seed.length, signal ? { signal } : undefined)
-      if (read.header.id !== request.sessionId || read.header.cwd !== workspace.path
+      if (read.header.id !== request.sessionId || read.header.cwd !== meta.cwd
         || await digestEvents(stored.events, signal) !== await digestEvents(seed, signal)) fail('uncertain')
       await validateArchive(modules, stored.events, read.header)
     } finally { await read.close() }
     signal?.throwIfAborted()
-    if (native.workspaceRegistry.get(request.workspaceId) !== workspace) fail('uncertain')
+    if (native.workspaceRegistry.get(request.workspaceId) !== workspace || workspaceDirectory(native.workspaceRegistry, workspace) !== meta.cwd) fail('uncertain')
     await workspace.attachSession(request.sessionId)
     const receipt = await inspectNativeImport(ctx, request, signal)
     if (receipt.state !== 'succeeded') fail('uncertain')

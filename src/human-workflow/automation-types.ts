@@ -67,7 +67,7 @@ export interface NativeAutomationAdapter {
   run(request: AutomationRunRequest, signal: AbortSignal): Promise<AutomationRunResult>
   /** Read-only reconciliation; it MUST NOT restore, enqueue or call a model. */
   reconcile(run: AutomationRun, signal: AbortSignal): Promise<AutomationRunResult>
-  onStop(listener: (sessionId: string) => void): () => void
+  onStop(listener: (sessionId: string) => void | Promise<void>): () => void
   close(): Promise<void>
 }
 export interface AutomationOptions {

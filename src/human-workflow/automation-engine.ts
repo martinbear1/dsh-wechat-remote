@@ -109,7 +109,7 @@ export class WorkflowAutomation {
     // Commit the recovery disposition before subscribing to native events.
     if (raw !== undefined) await options.store.save(ledger)
     runtime.unsubscribe = options.native.onStop(sessionId => {
-      const work = runtime.stopSession(sessionId).catch(() => {}); runtime.operations.add(work); void work.finally(() => runtime.operations.delete(work))
+      const work = runtime.stopSession(sessionId).catch(() => {}); runtime.operations.add(work); return work.finally(() => runtime.operations.delete(work))
     })
     return runtime
   }
@@ -246,7 +246,9 @@ export class WorkflowAutomation {
   }
   private async stopSession(sessionId: string): Promise<void> {
     if (this.lifetime.signal.aborted) return
-    for (const p of this.state.current().policies.filter(p => p.scope.sessionId === sessionId)) this.halted.add(taskKey(p.scope, p.taskRef))
+    const policies = this.state.current().policies.filter(p => p.scope.sessionId === sessionId)
+    if (!policies.length) return
+    for (const p of policies) this.halted.add(taskKey(p.scope, p.taskRef))
     if (this.activeRun && this.state.current().policies.some(p => p.scope.sessionId === sessionId && taskKey(p.scope, p.taskRef) === this.activeRun?.key)) this.activeRun.abort.abort()
     await this.state.update(next => { for (const p of next.policies) if (p.scope.sessionId === sessionId && p.state === 'active') {
       p.state = 'paused'; p.reason = '原生会话已手工停止或归档，请重新预览批准'; p.revision++; p.updatedAt = this.now()

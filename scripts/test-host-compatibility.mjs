@@ -2,13 +2,44 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { TYPERT } from '../lib/typert.host.js'
 import { attachLegacySchemaAccess } from '../lib/typert-schema-compat.js'
-import { usesDuplexEvents, workspaceReadArguments, nativeFileBytes, projectedSubagentCatalog } from '../lib/dsh-host-contract.js'
+import { usesDuplexEvents, workspaceReadArguments, nativeFileBytes, projectedSubagentCatalog, invokeHostRemote } from '../lib/dsh-host-contract.js'
 import { presentToolResult, toolResultFailed } from '../lib/tool-result-compat.js'
 import { toolRecordPresentation } from '../lib/tool-record-presentation.js'
 import { historyDetailDocument, historyRecordPreview } from '../lib/history-record-presentation.js'
 import { TurnActivityCompatibility } from '../lib/turn-activity.js'
 import { nativeInstallSessions, quiesceNativeHost } from '../lib/install-control.js'
 import { hostPlatformDescriptor } from '../lib/host-platform.js'
+
+test('mobile search maps one authorized native stream page and retains old host lookup', async () => {
+  const ctx = stream => ({ get: name => name === 'typert' ? { local: { get: id => stream && id === 'session/searchStream' } } : undefined })
+  const request = { namespace:'session', method:'search', args:{request:{query:'report'}} }
+  const frames = [
+    { type:'matches', items:[{sessionId:'a',title:'First',snippet:'report'}] },
+    { type:'matches', items:[{sessionId:'b',snippet:'second report'}] },
+    { type:'done',available:true,complete:false,hasMore:true },
+  ]
+  let closed = 0
+  const gateway = {
+    async *stream(call) {
+      assert.equal(call.method,'searchStream')
+      assert.deepEqual(call.args,{request:{query:'report',archived:'include'}})
+      try { yield* frames } finally { closed++ }
+    },
+    invoke(call) { assert.equal(call.method,'search'); return 'legacy' },
+  }
+  assert.equal(await invokeHostRemote(ctx(false),gateway,request),'legacy')
+  assert.deepEqual(await invokeHostRemote(ctx(true),gateway,request),{items:[
+    {sessionId:'a',displayTitle:'First',snippet:'report'}, {sessionId:'b',snippet:'second report'},
+  ],hasMore:true})
+  assert.equal(closed,1)
+  frames.pop()
+  await assert.rejects(invokeHostRemote(ctx(true),gateway,request),/中断/)
+  frames.push({type:'done',available:false,hasMore:false,complete:true})
+  await assert.rejects(invokeHostRemote(ctx(true),gateway,request),/索引/)
+  const failure = Error('native failure')
+  await assert.rejects(invokeHostRemote(ctx(true),{...gateway,async *stream(){throw failure}},request),error=>error===failure)
+  await assert.rejects(invokeHostRemote(ctx(true),gateway,{...request,signal:AbortSignal.abort()}), {name:'AbortError'})
+})
 
 test('final generated manifest exposes identical strict schemas to old and new loaders', () => {
   assert.equal(TYPERT.invocations.filter(i => !['humanTools', 'wechatClawbot', 'wechatFeatures', 'wechatImport', 'wechatResources', 'wechatSchedules', 'wechatAccount', 'wechatPlugins', 'wechatDisplay'].includes(i.namespace)).length, 18)

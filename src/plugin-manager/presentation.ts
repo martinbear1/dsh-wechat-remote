@@ -234,12 +234,12 @@ export async function presentation(host: PresentationHost, item: PluginItem, sec
     add(ns,'timeoutMs','命令超时（毫秒）',{help:'单条命令允许运行多久，超时即终止。'})
     add(ns,'maxOutputBytes','单流输出上限（字节）',{help:'超出部分会转存到临时文件，而不是被丢弃。'})
   } else if (id === 'translation') {
-    const labels: Record<string,string> = {bing:'Bing',google:'Google','deepseek-account':'DeepSeek Flash · 账号（付费）','deepseek-official':'DeepSeek Flash · 官方 API（付费）'}
+    const labels: Record<string,string> = {bing:'Bing',google:'Google',llm:'所选模型','deepseek-account':'DeepSeek Flash · 账号（付费）','deepseek-official':'DeepSeek Flash · 官方 API（付费）'}
     let providers: string[] = []
     try { const c = service(host,'cotTranslation',['limits']); const data = c && await c.limits(signal); if(Array.isArray(data?.availableProviders)) providers = data.availableProviders.filter((p: unknown)=>typeof p === 'string' && Object.hasOwn(labels,p)) } catch { /* unavailable stays uneditable */ }
     add('cot-translation','provider','翻译服务',{options:providers.map(value=>({label:labels[value]!,value}))})
     add('cot-translation','targetLanguage','目标语言',{help:'auto 使用界面语言；也可填写语言代码，例如 zh、en、ja'})
-    result.notices = ['展开的思考内容会发送给所选翻译服务，可能包含私有代码或对话细节。','DeepSeek 翻译按所选账号或官方 API 凭据计费；Bing 和 Google 匿名接口可能拒绝或限制请求。']
+    result.notices = ['展开的思考内容会发送给所选翻译服务，可能包含私有代码或对话细节。',providers.includes('llm') ? '模型翻译使用电脑端为翻译选择的模型，可能产生费用。' : 'DeepSeek 翻译按所选账号或官方 API 凭据计费；Bing 和 Google 匿名接口可能拒绝或限制请求。']
   } else if (id === 'read-aloud') {
     result.saveMode = 'immediate'
     result.readAloud = await readAloudView(service(host, 'readAloud', ['follow']), signal)

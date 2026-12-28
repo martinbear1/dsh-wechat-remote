@@ -2,14 +2,26 @@
 import { taskDraft, newTaskDraft, taskDraftIssue, taskDraftPatch, timingFromDraft, draftTarget, rruleFromDraft } from './editor-native.js'
 type Row = Record<string, any>
 export function editorView(host: { get(name: string): any }, task?: Row): Row {
-  const workspaces = host.get('workspaceRegistry')?.list?.() ?? []
+  const registry = host.get('workspaceRegistry')
+  const workspaces = registry?.list?.() ?? []
+  if (registry?.environments) {
+    const projects = workspaces.map((w: Row) => ({ value: w.id, label: w.title === 'default-workspace' ? '默认工作区' : w.title }))
+    const draft = task ? taskDraft(scheduleFormTask(task)) : newTaskDraft()
+    return { draft, projects, defaultCwd: '' }
+  }
   const projects = workspaces.filter((w: Row) => typeof w.path === 'string' && typeof w.title === 'string')
     .map((w: Row) => ({ value: w.path, label: w.title === 'default-workspace' ? '默认工作区' : w.title }))
   const defaultCwd = (workspaces.find((w: Row) => w.title === 'default-workspace') ?? workspaces[0])?.path ?? ''
   const draft = task ? taskDraft(task) : { ...newTaskDraft(), cwd: defaultCwd }
   return { draft, projects, defaultCwd }
 }
-export function editorRequest(input: unknown, task?: Row, customText = false): Row {
+// The released phone carries the picker's opaque value in its cwd field.
+function scheduleFormTask(task: Row): Row {
+  if (task.target.kind === 'session') return task
+  return { ...task, target: { ...task.target, create: { ...task.target.create, cwd: task.target.create.workspaceId ?? '' } } }
+}
+
+export function editorRequest(input: unknown, task?: Row, customText = false, registry?: Row): Row {
   const bad = (): never => { throw Object.assign(Error('请检查任务内容、执行位置和时间规则。'), { code: 'invalid_rule' }) }
   if (!input || typeof input !== 'object' || Array.isArray(input)) return bad()
   const d = input as Row
@@ -20,13 +32,25 @@ export function editorRequest(input: unknown, task?: Row, customText = false): R
     || d.frequency==='weekly' && (d.weekdays.some((x:number)=>x<1||x>7) || new Set(d.weekdays).size!==d.weekdays.length)
     || !Number.isInteger(d.monthDay) || d.rrule.length>128*1024 || d.start.length>40 || d.timeZone.length>128 || d.cwd.length>32768) return bad()
   // The original typed opaque rule comes from the Host, never a mobile echo.
-  const seeded: Row | undefined = task ? taskDraft(task) : undefined
+  const modern = !!registry?.environments
+  const original = task && modern ? scheduleFormTask(task) : task
+  const seeded: Row | undefined = original ? taskDraft(original) : undefined
   const {retainedTiming: _ignored, ...values} = d
   const draft: Row = {...values, ...(seeded?.retainedTiming ? {retainedTiming:seeded.retainedTiming} : {})}
   if (draft.target === 'session' && (!task || task.target.kind !== 'session' || draft.sessionId !== task.target.sessionId)) return bad()
-  const patch = task ? taskDraftPatch(draft, task, true) : undefined
+  const patch = original ? taskDraftPatch(draft, original, true) : undefined
   if (customText) return {rrule:rruleFromDraft(draft,task===undefined)}
   const issue = taskDraftIssue(draft, patch)
   if (issue) return bad()
-  return task ? patch! : {title:draft.title.trim(), prompt:draft.prompt.trim(), timing:timingFromDraft(draft,true), target:draftTarget(draft,undefined)}
+  const body: Row = task ? patch! : {title:draft.title.trim(), prompt:draft.prompt.trim(), timing:timingFromDraft(draft,true), target:draftTarget(draft,undefined)}
+  if (modern && body.target && body.target.kind !== 'session') {
+    const prior = task?.target?.create
+    const selected = draft.cwd
+    if (selected && !registry?.get?.(selected)) return bad()
+    body.target.create = {
+      ...(selected ? { workspaceId: selected } : prior?.cwd === undefined ? {} : { cwd: prior.cwd }),
+      ...((prior?.workspaceId ?? '') === selected && prior?.agentPreset !== undefined ? { agentPreset: prior.agentPreset } : {}),
+    }
+  }
+  return body
 }

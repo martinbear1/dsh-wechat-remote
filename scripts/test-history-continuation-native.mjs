@@ -11,7 +11,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { build } from 'esbuild'
 import { gunzipSync } from 'node:zlib'
 
 const archive = process.env.HARNESS_DSH_ASAR
@@ -106,6 +105,7 @@ if (!stage) {
       // Bundle only non-native dependency code into the disposable product copy.
       // Native SDK imports and the actual declaration stay external so this test
       // cannot accidentally exercise this repository's older development SDK.
+      const { build } = await import('esbuild')
       for (const name of ['history-import/native', 'history-import/service', 'private-resources/native',
         'private-resources/service', 'resource-library-component']) await build({
         entryPoints: [path.join(project, `lib/${name}.js`)],

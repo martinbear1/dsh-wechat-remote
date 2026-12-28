@@ -106,7 +106,7 @@ test('actual installed DSH Connection + native exporter preserve logs, descendan
   for(const [name,service] of Object.entries({
     commands:{register(){return ()=>{}}},
     sessions:{get:id=>records.has(id)?{id}:undefined,flush:async s=>{flushed.push(s.id)}},
-    sessionQuery:{traceSession:async()=>({descendants:[{session:{header:{id:'child'}},descendants:[]}]})},
+    sessionQuery:{traceSession:async()=>({descendants:[{session:{header:{id:'child',origin:'subagent'}},descendants:[]}]})},
     sessionPersistence:{async open(id,mode){assert.equal(mode,'read');if(!records.has(id))throw new SessionPersistenceNotFoundError(id);opened.push(id);return {header:{id,version:SESSION_FORMAT_VERSION,createdAt:1,isSeeded:false},read:async()=>({events:records.get(id)}),close:async()=>{closed.push(id)}}}},
     attachments:{readImage:async()=>({data:Buffer.from('image-bytes')}),async *readFileStream(){yield Buffer.from('file-bytes')}},
   })) {ctx.provide(name);ctx.set(name,service)}

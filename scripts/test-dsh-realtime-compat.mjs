@@ -96,6 +96,15 @@ const detachFirst = adapter.connect('/api/events.mux', firstMux)
 adapter.connect('/api/events.mux', secondMux)
 adapter.connect('/api/events.host', host)
 assert.equal(remoteSources.length, 1, 'node notifications must have one upstream source')
+await until(()=>sources.some(entry=>entry.namespace==='workspace' && entry.method==='follow'))
+sources.find(entry=>entry.namespace==='workspace' && entry.method==='follow').stream.push({
+  type:'replace',value:{items:[],pinnedSessionIds:[],archivedSessionIds:['archived']},
+})
+await until(()=>host.messages.some(frame=>frame.payload.type==='host/pinned-sessions-changed'))
+assert.deepEqual(host.messages.filter(frame=>['host/workspace-changed','host/archived-sessions-changed','host/pinned-sessions-changed'].includes(frame.payload.type)).map(frame=>frame.payload),[
+  {type:'host/workspace-changed'}, {type:'host/archived-sessions-changed',archivedSessionIds:['archived']},
+  {type:'host/pinned-sessions-changed',pinnedSessionIds:[]},
+])
 localListeners.get('wechatSchedules/changed')({ enabled: false, prompt: 'never broadcast' })
 assert.deepEqual(host.messages.at(-1).payload, { type: 'host/remote-event', event: 'wechatSchedules/changed', args: [{ enabled: false }] })
 assert(!firstMux.messages.some(frame => frame.payload.event === 'wechatSchedules/changed'), 'host invalidations must not duplicate on mux sockets')

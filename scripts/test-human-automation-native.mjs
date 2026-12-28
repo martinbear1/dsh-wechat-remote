@@ -73,6 +73,15 @@ async function setup(t, options = {}) {
   return { ctx, tools, sessions, session, agent, adapter, scope, policy, run, host, services, controls, pre, call, request, emit, definitions }
 }
 
+test('native stop releases every listed session and awaits cleanup on both contracts', async t => {
+  const h = await setup(t)
+  const stopped = []
+  h.adapter.onStop(async id => { await new Promise(resolve => setImmediate(resolve)); stopped.push(id) })
+  await h.ctx.parallel('workspace/session-stop', {sessionId:'old'})
+  await h.ctx.parallel('workspace/session-stop', {sessionIds:['parent','child','parent']})
+  assert.deepEqual(stopped,['old','parent','child'])
+})
+
 test('real scoped ToolRuntime denies other tools and PTC inner calls; ordinary next turn regains original tools', async t => {
   let normalCalls = 0, autoResult
   const h = await setup(t, { model: async ({ tools }) => {

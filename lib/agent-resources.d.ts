@@ -26,6 +26,7 @@ export declare class AgentResourcesService extends TypertRemoteService {
     private id;
     private target;
     private entry;
+    private listAt;
     private guarded;
     capabilities(request: {
         scope: string;

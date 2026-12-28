@@ -58,7 +58,7 @@ const MAX_SESSION_SUBSCRIPTIONS = 64
 // Unknown calls fail open: while in flight, preserve their native errors too.
 const READ_ONLY_SESSION_REQUESTS = new Set([
   'session.history', 'session.models', 'session.list', 'session.search',
-  'session/page', 'session/projections', 'session/modelCatalog', 'session/list', 'session/search',
+  'session/page', 'session/events', 'session/projections', 'session/modelCatalog', 'session/list', 'session/search',
   'commands/list', 'subagent.list', 'subagents/list',
   'wechatHistory/page', 'wechatHistory/window', 'messageFeedback/list',
 ])
@@ -437,8 +437,15 @@ export class DshRealtimeCompatibility {
     for await (const raw of iterable) {
       const frame = recordOf(raw)
       if (!frame) continue
-      if (frame.type === 'baseline' || frame.type === 'pinned') {
-        const ids = frame.type === 'baseline' ? recordOf(frame.value)?.pinnedSessionIds : frame.pinnedSessionIds
+      if (frame.type === 'baseline' || frame.type === 'replace' || frame.type === 'pinned') {
+        const snapshot = recordOf(frame.value)
+        if (frame.type === 'replace' && snapshot) {
+          this.send(state, { type: 'host/workspace-changed' })
+          if (Array.isArray(snapshot.archivedSessionIds)) this.send(state, {
+            type: 'host/archived-sessions-changed', archivedSessionIds: snapshot.archivedSessionIds,
+          })
+        }
+        const ids = frame.type === 'pinned' ? frame.pinnedSessionIds : snapshot?.pinnedSessionIds
         if (Array.isArray(ids)) this.send(state, { type: 'host/pinned-sessions-changed', pinnedSessionIds: ids })
         continue
       }

@@ -4,7 +4,7 @@ interface Host {
     on(name: string, listener: (...args: any[]) => any, options?: unknown): () => void;
 }
 declare const CURRENT_SOURCE: "plugin:harness-remote-human-automation";
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         [CURRENT_SOURCE]: {
             kind: typeof CURRENT_SOURCE;

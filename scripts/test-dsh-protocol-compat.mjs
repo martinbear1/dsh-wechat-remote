@@ -376,9 +376,9 @@ for(const registry of [{local:{get:()=>({parameters:[{wire:'unknown'}]})}},{loca
 
 {
   const { invokeHostRemote } = await import('../lib/dsh-host-contract.js')
-  for (const [method, native] of [['modelCatalog', ['models','catalog']], ['openWorkspacePath', ['desktopFiles','open']]]) {
+  for (const [method, native] of [['page',['session','events']], ['modelCatalog', ['models','catalog']], ['openWorkspacePath', ['desktopFiles','open']]]) {
     const signal = new AbortController().signal
-    const args = method === 'modelCatalog' ? {} : {request:{path:'fixture.txt'}}
+    const args = method === 'page' ? {request:{sessionId:'fixture',before:11,limit:3}} : method === 'modelCatalog' ? {} : {request:{path:'fixture.txt'}}
     for (const modern of [false,true]) {
       const ctx = { get: name => name === 'typert' ? {local:{get:id => modern && id === native.join('/')}} : undefined }
       const calls = []
@@ -391,4 +391,20 @@ for(const registry of [{local:{get:()=>({parameters:[{wire:'unknown'}]})}},{loca
       assert.equal(calls[0].signal,signal)
     }
   }
+}
+
+{
+  const {invokeHostRemote} = await import('../lib/dsh-host-contract.js')
+  const signal = new AbortController().signal
+  const peer = {signal, interactions:'none', dispose(){ assert.fail('borrowed peer') }}
+  const request = {namespace:'session', method:'fork', args:{request:{sessionId:'s',origin:'side'}}, signal, peer}
+  const ctx = {get:name => name === 'typert' ? {local:{get:id=>id==='sidechat/fork'}} : undefined}
+  const calls = []
+  const gateway = {async invoke(call){ calls.push(call); return {sessionId:'side'} }}
+  assert.deepEqual(await invokeHostRemote(ctx,gateway,request),{sessionId:'side'})
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].peer,peer)
+  assert.deepEqual([calls[0].namespace,calls[0].method,calls[0].args],['sidechat','fork',{request:{sessionId:'s'}}])
+  await assert.rejects(invokeHostRemote(ctx,gateway,{...request,args:{request:{sessionId:'s',origin:'side',atSeq:1}}}))
+  assert.equal(calls.length,1)
 }

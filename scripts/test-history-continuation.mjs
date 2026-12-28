@@ -205,6 +205,57 @@ test('factory inherits native transactions and customizes only public pressure/s
   assert.equal(f.instance.config, f.config)
 })
 
+test('custom Chat summaries inherit only a supported effort on the same route from alpha.3', async () => {
+  for (const [version, sameRoute, supported, expected] of [
+    ['0.4.0-alpha.2', true, true, undefined],
+    ['0.4.0-alpha.3', true, true, 'off'],
+    ['0.4.0-rc.1', true, false, undefined],
+    ['0.4.0-rc.1', false, true, undefined],
+  ]) {
+    const f = fixture({ latest: { provider:'p', model:'m', reasoningEffort:'off' }, config: sameRoute ? {} :
+      { summarizationProvider:'p', summarizationModel:'other' } })
+    const Compaction = createChatCompactionPlugin({BasicCompactionEngine:FakeNativeEngine},
+      {BlockAssembler:FakeBlockAssembler}, CONTINUATION_COMPACTION_INSTRUCTION, version)
+    let reads = 0
+    f.instance.ctx.llm.resolveModelInfo = async () => {
+      reads++
+      return {reasoning:{efforts:supported ? [{id:'off'}] : [{id:'high'}]}}
+    }
+    await new Compaction(f.instance.ctx, f.config).summarize({ messages:[] }, f.agent)
+    assert.equal(f.calls[0].reasoningEffort, expected)
+    assert.equal(Object.hasOwn(f.calls[0], 'reasoningEffort'), expected !== undefined)
+    assert.equal(reads, version !== '0.4.0-alpha.2' && sameRoute ? 1 : 0)
+  }
+})
+
+test('imported history keeps old pressure timing and follows full-window admission from alpha.2', async () => {
+  class Native extends FakeNativeEngine { async compactRegion() {} }
+  for (const [version, usage, shouldSummarize] of [
+    ['0.4.0-alpha.1', 46000, true],
+    ['0.4.0-alpha.2', 46000, false],
+    ['0.4.0-rc.1', 88000, true],
+  ]) {
+    const f = fixture({ events:[{type:'harness-remote/history-import/source'}], config:{
+      auto:true, thresholdRatio:0.9, headroomTokens:10000,
+      summarizationProvider:'summary', summarizationModel:'summary-model',
+    } })
+    const handlers = new Map(), ctx = f.instance.ctx
+    ctx.on = (name, handler) => handlers.set(name, handler)
+    ctx.tokenMeter = { measure:() => ({nodes:[], totalTokens:usage}) }
+    const summaryAdmission = Error('summary model selected')
+    ctx.llm.resolveModelInfo = async provider => {
+      if (provider === 'summary') throw summaryAdmission
+      return {context:{contextWindow:100000}}
+    }
+    const Compaction = createChatCompactionPlugin({BasicCompactionEngine:Native}, {}, CONTINUATION_COMPACTION_INSTRUCTION, version)
+    new Compaction(ctx, f.config)
+    const route = { provider:'p', model:'m', maxTokens:60000 }
+    const result = handlers.get('agent/request')({agent:f.agent,signal:new AbortController().signal, turn:1, step:1}, async () => route)
+    if (shouldSummarize) await assert.rejects(result, e => e === summaryAdmission)
+    else assert.equal(await result, route)
+  }
+})
+
 test('summary preserves the entire frozen input prefix, system/developer messages, tools and history in exact order', async () => {
   const input = freeze({ messages: [
     { role: 'system', content: [text('合成系统要求')] },

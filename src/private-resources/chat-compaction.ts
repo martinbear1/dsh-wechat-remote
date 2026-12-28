@@ -4,6 +4,7 @@ import { resourceError, resourcePromptValid } from './contract.js'
 import { installImportedContinuation } from '../history-import/continuation.js'
 import { importedSession } from '../history-import/chat-session.js'
 import { conversationSummaryRoute } from '../history-import/summary-route.js'
+import { compareVersions } from '../update-policy.js'
 
 type Row = Record<string, any>
 type NativeEngine = {
@@ -25,14 +26,16 @@ export function chatCompactionConfig(value: unknown): { instruction: string; nat
 
 /** Modules are supplied by the host, not bundled private copies. The factory
  * also allows contract tests without a live model or real session. */
-export function createChatCompactionPlugin(native: { BasicCompactionEngine: NativeEngine }, llm: Row, instruction: string) {
+export function createChatCompactionPlugin(native: { BasicCompactionEngine: NativeEngine }, llm: Row, instruction: string, engineVersion?: string) {
   if (!resourcePromptValid(instruction)) throw resourceError('resource-prompt-invalid', 'Chat 摘要正文无效。')
+  const windowPressure = !!engineVersion && compareVersions(engineVersion, '0.4.0-alpha.2') >= 0
+  const inheritEffort = !!engineVersion && compareVersions(engineVersion, '0.4.0-alpha.3') >= 0
   return class ChatCompaction extends native.BasicCompactionEngine {
     static inject = [...new Set([...(native.BasicCompactionEngine.inject ?? []), 'agents', 'sessionQuery', 'tools'])]
     readonly imported: ReturnType<typeof installImportedContinuation>
     constructor(ctx: Row, config: Row = {}) {
       super(ctx, config)
-      this.imported = installImportedContinuation(ctx, this, instruction)
+      this.imported = installImportedContinuation(ctx, this, instruction, windowPressure)
     }
     // The native engine deliberately dispatches this public method virtually.
     // Defer imported pressure to the resolved request route, leaving ordinary
@@ -53,6 +56,13 @@ export function createChatCompactionPlugin(native: { BasicCompactionEngine: Nati
       const maxTokens = bounded?.maxTokens ?? override?.maxTokens ?? this.config.maxTokens
       const target = bounded?.target ?? (provider ? { provider, model } : routed)
       if (!target?.provider || !target?.model) throw new Error('No provider/model available for conversation compaction')
+      const last = inheritEffort ? agent.session.requestHeader()?.config : undefined
+      let reasoningEffort: string | undefined
+      if (typeof last?.reasoningEffort === 'string' && last.provider === target.provider && last.model === target.model) {
+        const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+        if (info.reasoning?.efforts.some((effort: Row) => effort.id === last.reasoningEffort)) reasoningEffort = last.reasoningEffort
+        signal?.throwIfAborted()
+      }
       const checkpointRequest = Object.freeze({ role: 'user', content: Object.freeze([
         Object.freeze({ type: 'text', text: bounded?.instruction ?? instruction }),
       ]) })
@@ -62,6 +72,7 @@ export function createChatCompactionPlugin(native: { BasicCompactionEngine: Nati
         toolHistory: agent.session.toolHistory(),
         ...(input.tools === undefined ? {} : { tools: [...input.tools] }),
         maxTokens, sessionId: agent.session.id, purpose: 'compaction',
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         ...(signal === undefined ? {} : { signal }),
       }
       const assembler = new llm.BlockAssembler()
@@ -88,6 +99,8 @@ export function createChatCompactionPlugin(native: { BasicCompactionEngine: Nati
 export default async function chatCompaction(ctx: Row, config: unknown) {
   const { instruction, native: nativeConfig } = chatCompactionConfig(config)
   const moduleName = (name: string) => `@deepseek-ai/dsh-${name}`
-  const [native, llm] = await Promise.all([import(moduleName('compaction-basic')), import(moduleName('llm'))])
-  ctx.plugin(createChatCompactionPlugin(native as { BasicCompactionEngine: NativeEngine }, llm, instruction), nativeConfig)
+  // Source compositions and installed desktops can load different engine versions.
+  const [native, llm, manifest] = await Promise.all([import(moduleName('compaction-basic')), import(moduleName('llm')),
+    import(moduleName('compaction-basic/package.json'), { with: { type: 'json' } })])
+  ctx.plugin(createChatCompactionPlugin(native as { BasicCompactionEngine: NativeEngine }, llm, instruction, manifest.default.version), nativeConfig)
 }

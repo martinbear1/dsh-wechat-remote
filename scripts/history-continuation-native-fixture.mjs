@@ -90,7 +90,7 @@ export async function verifyHistoryContinuation(work) {
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
-  function seedHistory(long = false) {
+  function seedHistory(long = false, repetitions = long ? 1200 : 0) {
     const events = []
     const append = (type, data, surface = false) => events.push({ type, data, seq: events.length, time: 1000 + events.length,
       ...(surface ? { surfaceOp: 'append' } : {}) })
@@ -98,11 +98,11 @@ export async function verifyHistoryContinuation(work) {
     for (let turn = 1; turn <= turns; turn++) {
       append('turn/start', { turn }); append('step/start', { turn, step: 1 })
       if (turn === 1) append('system/message', { turn, step: 1, message: createSystemMessage('') }, true)
-      append('user/message', user(turn === 1 ? firstUser : `${turn === 2 ? correction : ''}第${turn}轮：比较光照和浇水。${'已有园艺事实。'.repeat(long ? 1200 : 0)}`), true)
+      append('user/message', user(turn === 1 ? firstUser : `${turn === 2 ? correction : ''}第${turn}轮：比较光照和浇水。${'已有园艺事实。'.repeat(repetitions)}`), true)
       append('assistant/message', { turn, step: 1, stream: [], message: createAssistantMessage({
         source: { provider: 'deepseek-web-history', model: 'source-unknown' }, content: [
           ...(turn === 1 ? [{ type: 'reasoning', text: reasoning }] : []),
-          { type: 'text', text: `源网页第${turn}轮完整答复。${'比较可选植物。'.repeat(long ? 1200 : 0)}` },
+          { type: 'text', text: `源网页第${turn}轮完整答复。${'比较可选植物。'.repeat(repetitions)}` },
         ],
       }) }, true)
       append('step/end', { turn, step: 1 }); append('turn/end', { turn, reason: { kind: 'completed' } })
@@ -134,9 +134,10 @@ export async function verifyHistoryContinuation(work) {
       imageLimits: { maxImageBytes: 1, maxImagesPerMessage: 1, maxMessageImageBytes: 1,
         maxImagePixels: 1, maxImageDimension: 1, mediaTypes: [] } })
     ctx.provide('fileUploads', { registerAgentResolver: () => () => {} })
-    const workspace = { id: 'synthetic-workspace', path: work, sessionIds: [],
+    const workspace = { id: 'synthetic-workspace', path: work, defaultEnvironmentId: 'fixture-env', sessionIds: [],
       async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id) } }
     ctx.provide('workspaceRegistry', { archivedSessionIds: [], list: () => [workspace],
+      environments: { mainDirectory(id) { assert.equal(id, workspace.defaultEnvironmentId); return work } },
       get: id => id === workspace.id ? workspace : undefined })
     ctx.provide('fs', {
       async resolve(value) { assert.equal(path.resolve(value), path.resolve(work), 'only the fixture working directory may resolve'); return { path: fs.realpathSync(work) } },
@@ -169,10 +170,14 @@ export async function verifyHistoryContinuation(work) {
     return typeof ctx.tools.setRoot === 'function' ? ctx.tools.getAll(agent) : ctx.tools.schemas(agent)
   }
   async function createImported(h, id, seed) {
-    const handle = await h.ctx.agents.create({ sessionId: id, seed,
-      meta: { cwd: work, delegationDepth: 0, agentPreset: definition.id }, agentOptions: model,
+    const meta = { cwd: work, delegationDepth: 0, agentPreset: definition.id }
+    const options = { agentOptions: model,
       setup: async agentCtx => { await h.ctx.agentPresets.mount(agentCtx, definition.id) },
-    })
+    }
+    const handle = h.ctx.sessionData?.create && h.ctx.agents.createFromData
+      ? await h.ctx.agents.createFromData(await h.ctx.sessionData.create(
+          { version: 4, id, createdAt: Date.now(), isSeeded: false, ...meta }, { seed }), { ...options, mode: 'create' })
+      : await h.ctx.agents.create({ sessionId: id, seed, meta, ...options })
     assert.equal(h.ctx.agentPresets.composedPreset(handle.agent.ctx), definition.id)
     const prompt = renderPrompt(await h.ctx.systemPrompt.assemble({ scope: handle.agent }))
     assert(!/coding agent|software engineer|Your working directory is/i.test(prompt), 'preset must not inherit coding persona/cwd')
@@ -340,7 +345,10 @@ export async function verifyHistoryContinuation(work) {
     h = await harness(path.join(work, `automatic-${scenario}`), true)
     try {
       const sessionId = `continuation-automatic-${scenario}`
-      await createImported(h, sessionId, seedHistory(true))
+      // Cross the newer 100k-window pressure trigger as well as the older one.
+      // Keep overflow independent: its trigger is the adapter's explicit failure.
+      const seed = scenario === 'pressure' ? seedHistory(true, 2300) : seedHistory(true)
+      await createImported(h, sessionId, seed)
       await resumeImported(h, sessionId)
       const agent = h.ctx.agents.get(sessionId)
       if (scenario === 'pressure') {

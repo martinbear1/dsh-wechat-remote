@@ -6,7 +6,7 @@ import * as NativeSession from '@deepseek-ai/dsh-session'
 import { canonicalSubmission, sha256 } from './submission-crypto.js'
 import { fail, plain, revision, row, type WorkflowScope } from './data.js'
 import type { AutomationInspection, AutomationPolicy, AutomationRun, AutomationRunRequest, AutomationRunResult, NativeAutomationAdapter } from './automation-types.js'
-import { nativeSessionReadSupported, readNativeSession } from './session-read-native.js'
+import { nativeSessionReadSupported, readNativeSession, stoppedSessionIds } from './session-read-native.js'
 import { isAuxiliarySession } from '../dsh-session-address.js'
 import { nativeAutomationToolsSupported, prepareAutomationTools } from './automation-tools-native.js'
 
@@ -15,7 +15,7 @@ interface Host { get(name: string): any; on(name: string, listener: (...args: an
 const SOURCE = 'harness-remote-human-automation'
 // The official V3→V4 migration maps third-party wrappers to this exact kind.
 const CURRENT_SOURCE = `plugin:${SOURCE}` as const
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     [CURRENT_SOURCE]: { kind: typeof CURRENT_SOURCE }
   }
@@ -261,7 +261,7 @@ export function createNativeAutomationAdapter(host: Host, access?: { authorize()
 }
 class DshAutomationAdapter implements NativeAutomationAdapter {
   private stopped = false
-  private readonly stops = new Set<(id: string) => void>()
+  private readonly stops = new Set<(id: string) => void | Promise<void>>()
   private readonly unregister: (() => void)[] = []
   private readonly runs = new Set<Promise<AutomationRunResult>>()
   private readonly lifetime = new AbortController()
@@ -270,7 +270,9 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
     this.unregister.push(host.on('session/event', (session, event) => {
       if (event?.type === 'turn/end' && event.data?.reason?.kind === 'aborted' && event.data.reason.reason?.kind === 'user') for (const listener of this.stops) listener(String(session.id))
     }, { global: true }))
-    this.unregister.push(host.on('workspace/session-stop', async ({ sessionId }) => { for (const listener of this.stops) listener(String(sessionId)) }))
+    this.unregister.push(host.on('workspace/session-stop', async request => {
+      await Promise.all([...stoppedSessionIds(request)].flatMap(id => [...this.stops].map(listener => listener(id))))
+    }))
   }
   probe() {
     if (this.stopped) return { supported: false, reason: '自动处理适配器已关闭；手动群任务仍可使用' }
@@ -349,7 +351,7 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
       + '最后调用 human_automation_save 保存分析和待主人审核的反馈，然后结束。本回合不能操作其他任务、文件、命令、网址、发布、订正或提醒。' }] })
     return { id: String(message.id), message }
   }
-  onStop(listener: (sessionId: string) => void) { this.stops.add(listener); return () => { this.stops.delete(listener) } }
+  onStop(listener: (sessionId: string) => void | Promise<void>) { this.stops.add(listener); return () => { this.stops.delete(listener) } }
   run(request: AutomationRunRequest, signal: AbortSignal): Promise<AutomationRunResult> {
     const work = this.perform(request, AbortSignal.any([signal, this.lifetime.signal])); this.runs.add(work); void work.finally(() => this.runs.delete(work)).catch(() => {}); return work
   }
@@ -446,10 +448,13 @@ class DshAutomationAdapter implements NativeAutomationAdapter {
         }
         return config
       }))
-      disposers.push(target.ctx.on('agent/request-error', (payload: Native, next: () => Promise<any>) => {
+      const stopFailedRequest = (payload: Native, next: () => Promise<any>) => {
         if (payload.agent !== target || payload.turn !== ownTurn) return next()
         failure = true; abort(); return Promise.resolve(undefined) // never own a native retry
-      }))
+      }
+      disposers.push(target.ctx.on('agent/request-error', stopFailedRequest))
+      disposers.push(target.ctx.on('agent/request-finish', (payload: Native, next: () => Promise<any>) =>
+        payload.reason?.kind === 'error' || payload.reason?.kind === 'aborted' ? stopFailedRequest(payload, next) : next()))
       disposers.push(this.host.on('session/event', (session: Native, event: Native) => {
         if (session !== target.session) return
         if (event.type === 'turn/start') currentTurn = event.data.turn

@@ -17,7 +17,7 @@ const continuity = '\n这是通用会话的接续摘要，不预设它属于角�
 
 /** Set only while a bounded native transaction is running. Other Chat sessions
  * retain their existing summary request and all native configuration defaults. */
-export function installImportedContinuation(ctx: Row, engine: Row, instruction: string) {
+export function installImportedContinuation(ctx: Row, engine: Row, instruction: string, windowPressure: boolean) {
   const active = new WeakMap<object, { maxTokens: number; instruction: string; target: Row }>()
   if (typeof ctx.on !== 'function' || typeof engine.compactRegion !== 'function' || !engine.config.auto) return active
   const assemblies = new WeakMap<object, Row>()
@@ -67,7 +67,10 @@ export function installImportedContinuation(ctx: Row, engine: Row, instruction: 
     if (forced && policy.maxOverflowRetries === 0) return
     const reserved = route.maxTokens ?? info.defaultMaxTokens ?? 0
     const budget = window - reserved
-    const pressureThreshold = Math.floor(Math.min(window * policy.thresholdRatio, budget - policy.headroomTokens))
+    // Alpha 2 changed ordinary pressure admission. A confirmed context overflow
+    // still needs a retry small enough for the actual routed output reservation.
+    const pressureWindow = windowPressure && !forced ? window : budget
+    const pressureThreshold = Math.floor(Math.min(window * policy.thresholdRatio, pressureWindow - policy.headroomTokens))
     // Like native pressure admission, an inapplicable heuristic is NOT proof
     // the actual request is too large. Let DSH try it. Only a confirmed overflow
     // may force a bounded reduction, using the real input budget in that case.
@@ -186,7 +189,7 @@ export function installImportedContinuation(ctx: Row, engine: Row, instruction: 
   ctx.on('agent/status', ({ agent, status }: Row) => {
     if (status === 'idle') { assemblies.delete(agent); pendingInputs.delete(agent); retries.delete(agent) }
   })
-  ctx.on('agent/request-error', async ({ agent, signal, failure, turn, step }: Row, next: () => Promise<any>) => {
+  const recoverOverflow = async ({ agent, signal, failure, turn, step }: Row, next: () => Promise<any>) => {
     if (failure.code !== 'CONTEXT_WINDOW_EXCEEDED' || !await importedSession(ctx, agent, signal)) return next()
     signal.throwIfAborted()
     const used = retries.get(agent)
@@ -197,7 +200,10 @@ export function installImportedContinuation(ctx: Row, engine: Row, instruction: 
     signal.throwIfAborted()
     // Do not pass an imported overflow to the whole-prefix fallback afterwards.
     return agent.session.surface.replaceGeneration > generation ? { kind: 'retry' } : undefined
-  }, { prepend: true })
+  }
+  ctx.on('agent/request-error', recoverOverflow, { prepend: true })
+  ctx.on('agent/request-finish', (event: Row, next: () => Promise<any>) =>
+    event.reason?.kind === 'error' ? recoverOverflow({ ...event, failure: event.reason.failure }, next) : next(), { prepend: true })
   return active
 }
 

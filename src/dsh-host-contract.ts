@@ -7,6 +7,7 @@ import { resolveSubagentCatalogProjection } from './dsh-subagent-projection.js'
 export type { HostContext } from './dsh-host-context.js'
 type Row = Record<string, any>
 const movedSessionMethods = new Map<string, readonly [string, string]>([
+  ['page', ['session', 'events']],
   ['modelCatalog', ['models', 'catalog']],
   ['openWorkspacePath', ['desktopFiles', 'open']],
 ])
@@ -137,6 +138,26 @@ export async function invokeHostRemote(ctx: HostContext, gateway: Row, request: 
 }
 
 async function invokeAdmittedHostRemote(ctx: HostContext, gateway: Row, request: Row): Promise<unknown> {
+  if (request.namespace === 'session' && request.method === 'search'
+    && (ctx.get?.('typert') as Row | undefined)?.local?.get?.('session/searchStream')) {
+    // Keep the published phone's one-page contract, including archived sessions.
+    // The native Remote stream applies admission to the request and to each hit.
+    const stream = await gateway.stream({ ...request, method: 'searchStream',
+      args: { request: { query: request.args?.request?.query, archived: 'include' } } })
+    const items: Row[] = []
+    for await (const frame of stream) {
+      request.signal?.throwIfAborted()
+      if (frame.type === 'done') {
+        if (!frame.available) throw new Error('会话搜索索引暂不可用')
+        return { items, hasMore: frame.hasMore }
+      }
+      if (frame.type !== 'matches' || !Array.isArray(frame.items)) throw new Error('会话搜索结果格式无效')
+      for (const { sessionId, title, snippet } of frame.items) {
+        items.push({ sessionId, snippet, ...(title ? { displayTitle: title } : {}) })
+      }
+    }
+    throw new Error('会话搜索中断，请重试')
+  }
   // Alpha 4 split deployment-level operations out of session. Select the installed
   // destination before the call so a denial or failed desktop open is never retried.
   const target = request.namespace === 'session' ? movedSessionMethods.get(request.method) : undefined
@@ -152,8 +173,13 @@ async function invokeAdmittedHostRemote(ctx: HostContext, gateway: Row, request:
   if (request.namespace === 'subagents' && request.method === 'selectModelByUser') {
     return selectMobileChildModel(ctx, gateway, request, resolveAddress)
   }
-  if (request.namespace === 'session' && request.method === 'fork' && request.args?.request?.origin === 'side' && !supportsSideFork(ctx)) {
-    throw new Error('当前节点不支持原生侧聊，请升级 DSH 后重试')
+  if (request.namespace === 'session' && request.method === 'fork' && request.args?.request?.origin === 'side') {
+    const input = request.args.request
+    if ((ctx.get?.('typert') as Row | undefined)?.local?.get?.('sidechat/fork')) {
+      if (input.atSeq !== undefined) throw new Error('原生侧聊从会话当前位置创建。')
+      return gateway.invoke({ ...request, namespace: 'sidechat', method: 'fork', args: { request: { sessionId: input.sessionId } } })
+    }
+    if (!supportsSideFork(ctx)) throw new Error('当前节点不支持原生侧聊，请检查电脑端侧聊插件。')
   }
   if (request.namespace === 'workspace' && (request.method === 'archiveSession' || request.method === 'archiveAllSessions')) {
     return archiveMobileSession(ctx, gateway, request)

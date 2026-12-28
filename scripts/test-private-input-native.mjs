@@ -260,11 +260,12 @@ test('v2 only changes active-run duration; expired queue, mixed version fields a
 })
 
 test('v2 stop, cancellation, new input, new turn, identity/header change and close terminate renewal', async t => {
-  for (const kind of ['stop', 'abort', 'insert', 'end', 'new-turn', 'identity', 'header', 'close', 'discard']) await t.test(kind, async t => {
+  for (const kind of ['stop', 'batch-stop', 'abort', 'insert', 'end', 'new-turn', 'identity', 'header', 'close', 'discard']) await t.test(kind, async t => {
     const h = await setup(t, { leases: true }); await h.send(); await h.enter()
     assert.equal((await h.call()).isError, false)
     const runId = h.last.runId
     if (kind === 'stop') h.ctx.emit('workspace/session-stop', { sessionId: h.session.id })
+    if (kind === 'batch-stop') h.ctx.emit('workspace/session-stop', { sessionIds: ['other',h.session.id] })
     if (kind === 'abort') h.turnAbort.abort()
     if (kind === 'insert') await h.send([{ type: 'text', text: '不要更新了' }])
     if (kind === 'end') h.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })

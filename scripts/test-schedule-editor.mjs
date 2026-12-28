@@ -45,3 +45,17 @@ test('new write APIs are opt-in and forward one native run/clear operation witho
  assert.deepEqual(calls[0],['run',{id:'t'},signal])
  await adapter.control('clearEnded',{protocolVersion:2},signal);assert.equal(calls.length,2)
 })
+
+test('environment-backed schedules select workspace IDs and preserve unchanged native targets', () => {
+  const items = ['first', 'second'].map(id => ({id, title: 'Shared title'}))
+  const registry = {environments:{}, list:()=>items, get:id=>items.find(item=>item.id===id)}
+  const ctx = {get:()=>registry}
+  for (const create of [{workspaceId:'first',agentPreset:{id:'kept'}}, {cwd:'/legacy'}]) {
+    const task = row({target:{kind:'new',create}})
+    const {draft, projects} = editorView(ctx,task)
+    assert.deepEqual(projects.map(item=>item.value), ['first','second'])
+    assert.deepEqual(editorRequest({...draft,title:'Renamed'},task,false,registry),{title:'Renamed'})
+    assert.equal(editorRequest({...draft,cwd:'second'},task,false,registry).target.create.workspaceId,'second')
+    assert.throws(()=>editorRequest({...draft,cwd:'missing'},task,false,registry),{code:'invalid_rule'})
+  }
+})

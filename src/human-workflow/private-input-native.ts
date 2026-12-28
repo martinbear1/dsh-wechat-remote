@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { hostRuntimeVersion } from '../dsh-host-context.js'
-import { nativeSessionReadSupported, readNativeSession } from './session-read-native.js'
+import { nativeSessionReadSupported, readNativeSession, stoppedSessionIds } from './session-read-native.js'
 import { exact, fail, plain, row } from './data.js'
 import type { PrivatePublishInput, NodeBinding } from './lifecycle.js'
 import type { HumanTaskRef, HumanWorkflowDraftRef } from '../human-tools/protocol.js'
@@ -149,8 +149,9 @@ export class PrivateInputNative {
         else this.invalidate(session)
       }
     }, { global: true }))
-    this.offs.push(host.on('workspace/session-stop', ({ sessionId }: Native) => {
-      for (const lease of this.leases.values()) if (lease.proof.scope === sessionId) this.invalidate(lease.session)
+    this.offs.push(host.on('workspace/session-stop', (request: Native) => {
+      const ids = stoppedSessionIds(request)
+      for (const lease of this.leases.values()) if (ids.has(lease.proof.scope)) this.invalidate(lease.session)
     }))
     this.offs.push(host.on('tools/execute', (exec: Native, next: () => Promise<any>) => {
       const candidates = [...this.leases.values()].filter(lease => lease.agent === exec.agent && lease.entered)

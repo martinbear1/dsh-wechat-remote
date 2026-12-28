@@ -148,7 +148,7 @@ export class NativeScheduledTasks {
         if (revision !== (task.updatedAt ?? null)) return {id:input.id,code:'schedule_conflict'}
       }
       const {editorRequest} = await import('./editor.js'); this.same(service,signal)
-      const body = editorRequest(input.draft,task,action==='customDraft')
+      const body = editorRequest(input.draft,task,action==='customDraft',this.host.get('workspaceRegistry') as Record<string, any> | undefined)
       if (action==='customDraft') return body
       content(body)
       if (task) {

@@ -5,6 +5,7 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { resolveTypertGateway } from './dsh-protocol-compat.js'
 import { exportSessionArchive, sessionExportAvailable } from './dsh-session-export.js'
 import { workspaceReadArguments, nativeFileBytes } from './dsh-host-contract.js'
+import { assertFolder, folderDirectory, folderForPath, folderNames, folderPaths, sessionFolders, type FolderRef, type ResourceFolder } from './resource-folders.js'
 
 type Row = Record<string, any>
 export interface ResourceResult {
@@ -33,18 +34,21 @@ export class AgentResourcesService extends TypertRemoteService {
       return () => {clearInterval(timer); this.snapshots.clear()}
     })
   }
-  private async native(method: string, scope: string, args: Row, signal: AbortSignal): Promise<Row> {
+  private async native(method: string, scope: string, args: Row, signal: AbortSignal, folder?: ResourceFolder): Promise<Row> {
     if (typeof scope !== 'string' || !scope || scope.length > 256) throw new Error('会话无效')
     signal.throwIfAborted()
-    const input = {workspaceFileScopeId: scope, ...args}
+    const {path: filePath, ...rest} = args
+    const input = folder?.explicitLocation
+      ? {workspaceFileScopeId: scope, location: {path:filePath, ...(folder.hostId ? {hostId:folder.hostId} : {})}, ...rest}
+      : {workspaceFileScopeId: scope, ...args}
     if (this.config.invoke) return this.config.invoke(method, input, signal)
     const gateway = resolveTypertGateway(this.host)
     if (!gateway) throw new Error('此节点尚不支持文件浏览')
     return await gateway.invoke({namespace:'workspaceFiles', method,
       args:method === 'readBytes' ? workspaceReadArguments(this.host, input) : input, signal}) as Row
   }
-  private id(scope: string, location: string, kind: string): string {
-    const data = Buffer.from(JSON.stringify({scope, location, kind, expires:Date.now() + 60 * 60_000})).toString('base64url')
+  private id(scope: string, location: string, kind: string, folder?: FolderRef): string {
+    const data = Buffer.from(JSON.stringify({scope, location, kind, folder:folder && {environment:folder.environment, root:folder.root, hostId:folder.hostId}, expires:Date.now() + 60 * 60_000})).toString('base64url')
     return data + '.' + createHmac('sha256', this.secret).update(data).digest('base64url')
   }
   private target(scope: string, id: string, kind?: string): Row {
@@ -57,11 +61,27 @@ export class AgentResourcesService extends TypertRemoteService {
     if (value.scope !== scope || value.expires < Date.now() || (kind && value.kind !== kind)) throw new Error('文件引用已失效，请刷新')
     return value
   }
-  private entry(scope: string, parent: string, item: Row): Row {
+  private entry(scope: string, parent: string, item: Row, folder?: FolderRef): Row {
     if (typeof item.name !== 'string' || !item.name || /[\\/\x00-\x1f]/.test(item.name) || item.name === '.' || item.name === '..') throw new Error('无效文件名')
     const location = [parent, item.name].filter(Boolean).join('/')
-    return {id:this.id(scope, location, item.type), name:item.name, kind:item.type,
-      bytes:Number.isSafeInteger(item.size) ? item.size : null, parentId:this.id(scope,parent || '.', 'directory')}
+    return {id:this.id(scope, location, item.type, folder), name:item.name, kind:item.type,
+      bytes:Number.isSafeInteger(item.size) ? item.size : null, parentId:this.id(scope,parent || '.', 'directory', folder)}
+  }
+  private async listAt(scope: string, location: string, folder: ResourceFolder | undefined, signal: AbortSignal): Promise<Row> {
+    if (!folder) return this.native('list',scope,{path:location},signal)
+    if (folder.supplemental) {
+      const {fs,base,dir,relative} = await folderDirectory(this.host,folder.root,location,signal)
+      const children = await fs.listDir(dir,signal)
+      const entries = children.slice(0,2000).filter(e=>fs.contains(base,e.target))
+      assertFolder(await sessionFolders(this.host,scope,signal),folder)
+      return {path:relative, entries, truncated:children.length>2000}
+    }
+    const paths = folderPaths(folder.root)
+    const absolute = paths.resolve(folder.root,location)
+    const value = await this.native('list',scope,{path:absolute},signal,folder)
+    // A nested authorized root can yield a shorter native workspacePath.
+    // Resource IDs stay relative to the folder the user actually opened.
+    return {...value,path:paths.relative(folder.root,absolute).split(paths.sep).join('/')}
   }
   private async guarded(operation: () => Promise<Row>): Promise<ResourceResult> {
     try { return {ok:true, valueJson:JSON.stringify(await operation())} }
@@ -81,7 +101,12 @@ export class AgentResourcesService extends TypertRemoteService {
       // Export does not depend on a workspace still being browsable. Older
       // clients keep their existing browse capability and unchanged response.
       if (request.purpose === 'sessionArchive') return {schema:'agent.resources.v1', sessionArchive:sessionExportAvailable(this.host)}
-      await this.native('list', request.scope, {path:'.'}, signal)
+      const folders = await sessionFolders(this.host,request.scope,signal)
+      try { await this.listAt(request.scope,'.',folders[0],signal) }
+      catch (error) {
+        if (!['workspace-file/not-found','workspace-file/not-directory'].includes((error as Row)?.code)) throw error
+        if (folders.length < 2) throw error
+      }
       return {schema:'agent.resources.v1', browse:true, resolve:true, download:true,
         delivery:['chunks', ...(this.config.store ? ['object'] : [])], maxBytes:MAX_BYTES, chunkBytes:CHUNK_BYTES}
     })
@@ -89,18 +114,34 @@ export class AgentResourcesService extends TypertRemoteService {
   @Remote('list')
   async list(request: {scope: string; directoryId?: string; cursor?: number}, signal: AbortSignal): Promise<ResourceResult> {
     return this.guarded(async () => {
-      const location = request.directoryId ? this.target(request.scope,request.directoryId,'directory').location : '.'
-      const value = await this.native('list',request.scope,{path:location},signal)
-      const parent = value.path || ''
       const cursor = request.cursor ?? 0
-      if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > 2000) throw new Error('目录分页无效')
+      if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('目录分页无效')
+      const target = request.directoryId ? this.target(request.scope, request.directoryId) : undefined
+      if (target && target.kind !== 'directory' && target.kind !== 'folder-list') throw new Error('目录引用无效')
+      const folders = await sessionFolders(this.host,request.scope,signal)
+      const menu = () => this.id(request.scope,'.','folder-list')
+      const multiple = folders.length > 1
+      if (multiple && (!target || target.kind === 'folder-list')) {
+        const names = folderNames(folders)
+        const entries = folders.slice(cursor,cursor+100).map(folder=>({
+          id:this.id(request.scope,'.','directory',folder), kind:'directory',
+          name:names.get(folder) + (folder === folders[0] ? '（会话目录）' : ''), bytes:null
+        }))
+        return {schema:'agent.resources.v1', directoryId:menu(), parentId:null, label:'工作区目录 · '+folders.length,
+          entries, truncated:false, nextCursor:cursor+100<folders.length?cursor+100:null}
+      }
+      if (cursor > 2000) throw new Error('目录分页无效')
+      const folder = target?.folder ? assertFolder(folders,target.folder) : folders[0]
+      const location = target?.location || '.'
+      const value = await this.listAt(request.scope,location,folder,signal)
+      const parent = value.path || ''
       const sorted = (value.entries || []).filter((e:Row)=>e.type==='file' || e.type==='directory')
         .sort((a:Row,b:Row)=>Number(b.type==='directory')-Number(a.type==='directory') || a.name.localeCompare(b.name))
-      return {schema:'agent.resources.v1', directoryId:this.id(request.scope,parent || '.', 'directory'),
-        parentId:parent ? this.id(request.scope,path.posix.dirname(parent), 'directory') : null,
-        label:parent || '工作区', truncated:value.truncated === true,
+      return {schema:'agent.resources.v1', directoryId:this.id(request.scope,parent || '.', 'directory', folder),
+        parentId:parent ? this.id(request.scope,path.posix.dirname(parent), 'directory',folder) : multiple ? menu() : null,
+        label:folder && multiple ? [folderNames(folders).get(folder),parent].filter(Boolean).join(' / ') : parent || '工作区', truncated:value.truncated === true,
         nextCursor:cursor+100<sorted.length?cursor+100:null,
-        entries:sorted.slice(cursor,cursor+100).map((e:Row)=>this.entry(request.scope,parent,e))}
+        entries:sorted.slice(cursor,cursor+100).map((e:Row)=>this.entry(request.scope,parent,e,folder))}
     })
   }
   @Remote('resolve')
@@ -108,20 +149,36 @@ export class AgentResourcesService extends TypertRemoteService {
     return this.guarded(async () => {
       let reference = request.reference
       if (typeof reference !== 'string' || reference.length > 4096 || /[\x00-\x1f]/.test(reference)) throw new Error('文件链接无效')
-      // DSH's URI is decoded only in the adapter, never in the generic client.
+      const folders = await sessionFolders(this.host,request.scope,signal)
+      let base = folders[0]
       if (reference.startsWith('dsh-resource://file/session/')) {
-        const parts = reference.slice('dsh-resource://file/session/'.length).split('/')
+        // Separate URI syntax before decoding literal question marks and hashes.
+        const url = reference.slice('dsh-resource://file/session/'.length)
+        const parts = url.split(/[?#]/,1)[0].split('/')
         if (decodeURIComponent(parts.shift() || '') !== request.scope) throw new Error('文件不属于当前会话')
         reference = decodeURIComponent(parts.join('/'))
+        const query = new URLSearchParams(url.split('#',1)[0].split('?')[1] ?? '')
+        const hostId = query.get('host') ?? undefined
+        if (query.getAll('host').length > 1 || hostId === '') throw new Error('文件主机标识无效')
+        const selected = folders.find(f => f.hostId === hostId)
+        if (!selected && (hostId !== undefined || folders.length)) throw new Error('此会话未授权该文件主机')
+        if (selected) base = selected
       }
-      const paths = /^[A-Za-z]:[\\/]/.test(reference) ? path.win32 : path.posix
+      if (/[\x00-\x1f]/.test(reference)) throw new Error('文件链接无效')
+      const paths = base ? folderPaths(base.root) : process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(reference) ? path.win32 : path.posix
       const name = paths.basename(reference)
-      // Unlike native stat/read, list enforces workspace containment, including
-      // parent symlinks. Only an actually listed file can receive a signed ID.
-      const directory = await this.native('list',request.scope,{path:paths.dirname(reference)},signal)
+      let folder: ResourceFolder | undefined
+      let parent = paths.dirname(reference)
+      if (base) {
+        const absolute = paths.resolve(base.root,reference)
+        folder = folderForPath(folders,absolute,base.hostId)
+        if (!folder) throw new Error('文件不在此会话的工作区目录中')
+        parent = paths.dirname(absolute)
+      }
+      const directory = await this.listAt(request.scope,parent,folder,signal)
       const item = (directory.entries || []).find((e:Row)=>e.name===name && e.type==='file')
       if (!item) throw new Error('文件不在当前工作区、已移动或已删除')
-      return this.entry(request.scope,directory.path || '',item)
+      return this.entry(request.scope,directory.path || '',item,folder)
     })
   }
   private prune(): void {
@@ -188,24 +245,31 @@ export class AgentResourcesService extends TypertRemoteService {
   }
   private async readPreparedFile(scope: string, id: string, signal: AbortSignal): Promise<{ data: Buffer; name: string; version: string }> {
         const file = this.target(scope, id, 'file')
-        // Revalidate directory containment on each export, not just when listed.
-        await this.native('list',scope,{path:path.posix.dirname(file.location)},signal)
-        const before = await this.native('stat',scope,{path:file.location},signal)
+        const folder = file.folder ? assertFolder(await sessionFolders(this.host,scope,signal),file.folder) : undefined
+        const paths = folder ? folderPaths(folder.root) : path.posix
+        const location = folder ? paths.resolve(folder.root,file.location) : file.location
+        const checkParent = async (directory:string) => {
+          if (folder?.supplemental) await folderDirectory(this.host,folder.root,directory,signal)
+          else await this.native('list',scope,{path:directory},signal,folder)
+        }
+        await checkParent(paths.dirname(location))
+        const before = await this.native('stat',scope,{path:location},signal,folder)
         if (typeof before.absolutePath !== 'string' || !before.absolutePath || typeof before.version !== 'string') throw new Error('节点文件信息不完整')
-        const paths = /^[A-Za-z]:[\\/]/.test(before.absolutePath) ? path.win32 : path.posix
+        const actualPaths = folderPaths(before.absolutePath)
         // Pin the canonical file and have native containment check its parent
         // again. A renamed parent/symlink cannot redirect later byte reads.
-        await this.native('list',scope,{path:paths.dirname(before.absolutePath)},signal)
+        await checkParent(actualPaths.dirname(before.absolutePath))
         if (!Number.isSafeInteger(before.bytes) || before.bytes < 0 || before.bytes > MAX_BYTES) throw new Error('手机暂支持下载 20 MB 以内的文件，请在电脑查看此文件')
         const data = Buffer.alloc(before.bytes)
         for (let offset=0; offset<data.length; offset+=CHUNK_BYTES) {
-          const value = await this.native('readBytes',scope,{path:before.absolutePath,range:{offset,length:Math.min(CHUNK_BYTES,data.length-offset)}},signal)
+          const value = await this.native('readBytes',scope,{path:before.absolutePath,range:{offset,length:Math.min(CHUNK_BYTES,data.length-offset)}},signal,folder)
           const chunk = nativeFileBytes(value.data)
           if (value.absolutePath !== before.absolutePath || value.version !== before.version || value.offset !== offset || chunk.length !== Math.min(CHUNK_BYTES,data.length-offset)) throw new Error('文件正在变化，请生成完成后重试')
           chunk.copy(data,offset)
         }
-        const after = await this.native('stat',scope,{path:file.location},signal)
+        const after = await this.native('stat',scope,{path:location},signal,folder)
         if (after.absolutePath !== before.absolutePath || after.version !== before.version || after.bytes !== before.bytes) throw new Error('文件正在变化，请重试')
+        if (folder) assertFolder(await sessionFolders(this.host,scope,signal),folder)
         return { data, name: path.posix.basename(file.location), version: before.version }
   }
   @Remote('chunk')

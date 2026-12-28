@@ -3,7 +3,7 @@
 type Row = Record<string, any>;
 /** Set only while a bounded native transaction is running. Other Chat sessions
  * retain their existing summary request and all native configuration defaults. */
-export declare function installImportedContinuation(ctx: Row, engine: Row, instruction: string): WeakMap<object, {
+export declare function installImportedContinuation(ctx: Row, engine: Row, instruction: string, windowPressure: boolean): WeakMap<object, {
     maxTokens: number;
     instruction: string;
     target: Row;

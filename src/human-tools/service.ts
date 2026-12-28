@@ -1,3 +1,4 @@
+import { workspaceDirectory } from '../dsh-workspace-directory.js'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -217,7 +218,7 @@ export class HumanToolsService extends TypertRemoteService {
                 workspaces: () => {
                   const registry = this.host.get('workspaceRegistry') as any
                   if (typeof registry?.list !== 'function') throw fail('workspace-unavailable', '宿主暂不能可靠核对原生工作区，请更新宿主后使用共享目录')
-                  return registry.list()
+                  return registry.list().map((w: any) => ({ id: w.id, path: workspaceDirectory(registry, w), sessionIds: w.sessionIds }))
                 }, archived: () => {
                   const registry = this.host.get('workspaceRegistry') as any
                   if (!Array.isArray(registry?.archivedSessionIds)) throw fail('workspace-unavailable', '宿主暂不能核对会话归档状态')
@@ -339,7 +340,11 @@ export class HumanToolsService extends TypertRemoteService {
                   },
                   supported: () => nativeSessionReadSupported(this.host) && typeof get('sessionController')?.create === 'function'
                     && typeof get('agentPresets')?.readDocument === 'function',
-                  inspect: (id, signal) => readNativeSession(this.host, id, signal), workspace: id => get('workspaceRegistry')?.get(id) })
+                  inspect: (id, signal) => readNativeSession(this.host, id, signal), workspace: id => {
+                    const registry = get('workspaceRegistry'), w = registry?.get(id)
+                    const path = w && workspaceDirectory(registry, w)
+                    return path ? { path, sessionIds: w.sessionIds } : undefined
+                  } })
               } catch { /* Never fall back to unjournaled automatic creation. */ }
               this.lifetime.signal.throwIfAborted(); transport.assertIdentity()
               const assistantOptions = { nodeId: transport.nodeId, registry, business, assertIdentity: () => transport.assertIdentity(),

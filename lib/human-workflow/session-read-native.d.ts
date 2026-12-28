@@ -9,6 +9,10 @@ export interface NativeSessionRead {
     meta: Record<string, any>;
     events: readonly Record<string, any>[];
 }
+export declare function stoppedSessionIds(event: {
+    sessionId?: unknown;
+    sessionIds?: unknown;
+}): Set<string>;
 export declare function nativeSessionReadSupported(host: SessionReadHost): boolean;
 export declare function readNativeSession(host: SessionReadHost, sessionId: string, signal: AbortSignal, options?: {
     includeEvents?: boolean;

@@ -34,7 +34,7 @@ export declare class PluginUpdateService {
     nativeRelease(): Promise<{
         advice: UpdateAdvice;
         release: Release | undefined;
-        channel: "preview" | "stable";
+        channel: "stable" | "preview";
     }>;
     private eligibility;
     handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
